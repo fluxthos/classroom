@@ -1,4 +1,4 @@
-// probe/probe-core.js — Core domain logic and state management for smart-board-probe
+// probe/probe-core.js — Core domain logic and state management for smart-board-probe (v2 "pen path")
 // Can be used in both browser and Node.js environments
 
 (function (root, factory) {
@@ -10,11 +10,12 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
 
   const TERMINAL = ['pass', 'fail', 'na'];
-  const TRIAL_IDS = ['D1', 'D2', 'D3', 'D4', 'D5', 'D6'];
-  const OVERLAY_ON_TRIALS = ['D3', 'D4', 'D6'];
+  const SCHEMA_VERSION = '0.2.0';
+  const SCHEMA_RE = /^0\.2\./;
+  const STORAGE_KEY = 'smart-board-probe:last';
 
-  // Single source for every operator-facing string that is data (script, scenario names, statuses).
-  // Spanish first, English second (AC9). Step 2 never tells the operator to dismiss Overlay (closed D12).
+  // Single source for every operator-facing string that is data (script, scenario names, trials, statuses).
+  // Spanish first, English second (AC9).
   const BILINGUAL = {
     title: { es: 'Sonda SMART Board GX', en: 'SMART Board GX probe' },
     subtitle: { es: 'Instrumento de campo', en: 'Field instrument' },
@@ -26,6 +27,11 @@
     },
     restoreAction: { es: 'Restaurar', en: 'Restore' },
     dismissAction: { es: 'Descartar', en: 'Discard' },
+    oldVisitTitle: {
+      es: 'Hay una visita de una versión anterior de la sonda en este navegador; no se puede restaurar aquí.',
+      en: 'A visit from an older probe version is in this browser; it cannot be restored here.'
+    },
+    oldVisitExport: { es: 'Exportar visita antigua', en: 'Export old visit' },
     evidenceComplete: { es: 'Evidencia completa', en: 'Evidence complete' },
     hostClass: { es: 'Clasificación del host', en: 'Host classification' },
     status: {
@@ -35,48 +41,91 @@
       fail: { es: 'Fallido', en: 'Fail' },
       na: { es: 'No aplica', en: 'N/A' }
     },
+    answers: {
+      yes: { es: 'sí', en: 'yes' },
+      no: { es: 'no', en: 'no' },
+      unknown: { es: 'no sé', en: 'unknown' }
+    },
     scenarios: [
       { id: 'A', es: 'Entorno', en: 'Environment', required: true },
-      { id: 'B', es: 'WDK y puertos', en: 'WDK and ports', required: true, warnEs: 'No saltar B', warnEn: 'Do not skip B' },
-      { id: 'C', es: 'Punteros', en: 'Pointers', required: true },
-      { id: 'D', es: 'Gestos y Overlay', en: 'Gestures and Overlay', required: true },
-      { id: 'E', es: 'Tinta y zoom', en: 'Ink and zoom', required: true },
-      { id: 'H', es: 'Overlay sigue al contenido', en: 'Overlay follows content', required: false, beforeF: true },
-      { id: 'F', es: 'Capacidades de Chrome', en: 'Chrome capabilities', required: false },
+      { id: 'P', es: 'Ruta del lápiz', en: 'Pen path', required: true },
       { id: 'G', es: 'Almacenamiento y exportar', en: 'Storage and export', required: false },
       { id: 'G2', es: 'Enviar resultados', en: 'Send results', required: false, card: false },
-      { id: 'iframe', es: 'A y B en iframe', en: 'A and B in an iframe', required: false, optional: true },
-      { id: 'file', es: 'A y B desde file://', en: 'A and B from file://', required: false, optional: true }
+      { id: 'H', es: 'Overlay sigue al contenido', en: 'Overlay follows content', required: false, optional: true }
     ],
+    // Scenario P (spec v2 §Add). `ask` lists the questions asked after Stop; P4 has none (≥ 1 event makes it terminal).
+    penTrials: {
+      P1: {
+        es: 'Punta fina', en: 'Thin nib', required: true,
+        doEs: 'Overlay cerrado. Escribe en el panel con la punta fina.', doEn: 'Overlay closed. Write on the pad with the thin nib.',
+        ask: [{ key: 'overlayOpened', es: '¿Overlay se abrió solo?', en: 'Did Overlay open by itself?' }]
+      },
+      P2: {
+        es: 'Punta gruesa', en: 'Thick nib', required: true,
+        doEs: 'Overlay cerrado. Escribe en el panel con la punta gruesa.', doEn: 'Overlay closed. Write on the pad with the thick nib.',
+        ask: [{ key: 'overlayOpened', es: '¿Overlay se abrió solo?', en: 'Did Overlay open by itself?' }]
+      },
+      P3: {
+        es: 'Lápiz inclinado > 45°', en: 'Pen tilted > 45°', required: true,
+        doEs: 'Overlay cerrado. Punta fina con el lápiz inclinado más de 45°.', doEn: 'Overlay closed. Thin nib with the pen tilted more than 45°.',
+        ask: [{ key: 'overlayOpened', es: '¿Overlay se abrió solo?', en: 'Did Overlay open by itself?' }]
+      },
+      P4: {
+        es: 'Dedo y palma', en: 'Finger and palm', required: true,
+        doEs: 'Arrastra un dedo por el panel y luego pasa la palma.', doEn: 'Drag a finger across the pad, then wipe with your palm.',
+        ask: []
+      },
+      P5: {
+        es: 'Herramienta Seleccionar de Overlay', en: 'Overlay Select tool', required: true,
+        doEs: 'Abre Overlay, toca su herramienta Seleccionar / puntero y escribe en el panel con la punta fina.',
+        doEn: 'Open Overlay, tap its Select / pointer tool, then write on the pad with the thin nib.',
+        ask: [
+          { key: 'passedThrough', es: '¿El trazo pasó a la página?', en: 'Did the stroke pass through to the page?' },
+          { key: 'overlayDrew', es: '¿Overlay lo dibujó?', en: 'Did Overlay draw it?' }
+        ]
+      },
+      P6: {
+        es: 'P1 en pantalla completa / app instalada', en: 'P1 in fullscreen / installed app', required: false,
+        doEs: 'Toca «Pantalla completa» y repite P1. Si la sonda está instalada, repítelo también en su ventana.',
+        doEn: 'Tap “Fullscreen” and repeat P1. If the probe is installed, repeat it in its window too.',
+        ask: [{ key: 'overlayOpened', es: '¿Overlay se abrió solo?', en: 'Did Overlay open by itself?' }]
+      },
+      P7: {
+        es: 'Importar lo guardado de Overlay', en: 'Import the saved overlay', required: false,
+        doEs: 'Escribe con Overlay, toca Guardar en Overlay, ciérralo y toca «Importar overlay guardado» aquí.',
+        doEn: 'Write with Overlay, tap Overlay Save, close it, then tap “Import saved overlay” here.',
+        ask: [{ key: 'filePath', es: '¿Dónde estaba el archivo? (ruta)', en: 'Where was the file? (path)', text: true }]
+      },
+      P8: {
+        es: 'Fuera de la página', en: 'Outside the page', required: false,
+        doEs: 'Fuera de esta página: abre WPS Office (u otra app que no sea de SMART) y toca con la punta fina.',
+        doEn: 'Outside this page: open WPS Office (or any non-SMART app) and touch it with the thin nib.',
+        ask: [{ key: 'overlayOpened', es: '¿Overlay se abrió allí?', en: 'Did Overlay open there?' }]
+      }
+    },
     steps: [
       { num: 1, targets: ['A'],
-        es: 'Abre esta página en el Chrome del tablero, no en un portátil.',
-        en: 'Open this page in the board’s Chrome, not on a laptop.' },
+        es: 'Abre esta página en el navegador del tablero, no en un portátil. Ejecuta A y escribe el modelo GX (Ajustes → Acerca de, SBID-GX…).',
+        en: 'Open this page in the board’s browser, not on a laptop. Run A and type the GX model (Settings → About, SBID-GX…).' },
       { num: '1b', targets: ['G2'],
-        es: 'Toca Enviar resultados y haz la prueba de envío (resumen vacío); anota qué canales ofrece la página. Si ninguno funciona, planea Exportar JSON y Copiar JSON (paso 9).',
-        en: 'Tap Send results and run the test send (empty summary); note which channels the page offers. If none works, plan for Export JSON and Copy JSON (step 9).' },
-      { num: 2, targets: ['A'],
-        es: 'Anota si Overlay o Freeze están ON u OFF. No hace falta apagarlos para empezar: los ensayos D los piden ON y OFF.',
-        en: 'Note whether Overlay or Freeze is ON or OFF. You do not need to turn them off to start: D trials need both ON and OFF.' },
-      { num: 3, targets: ['A', 'B'],
-        es: 'Ejecuta A y luego B. No saltes B aunque parezca vacío.',
-        en: 'Run A, then B. Do not skip B even if it looks empty.' },
-      { num: 4, targets: ['C'],
-        es: 'C: dedo, luego lápiz de bandeja, luego dos dedos.',
-        en: 'C: finger, then tray pen, then two fingers.' },
-      { num: 5, targets: ['D'],
-        es: 'D: ensayos 1 a 6. Marca Overlay o Freeze como se indica.',
-        en: 'D: trials 1 to 6. Tick Overlay or Freeze as instructed.' },
-      { num: 6, targets: ['E'],
-        es: 'E: tinta propia con zoom y tinta de Overlay.',
-        en: 'E: our own ink with zoom, and Overlay ink.' },
-      { num: 7, targets: ['H'],
-        es: 'H: Overlay ON y lápiz de bandeja. Marca con el lápiz, mueve el contenido con el dedo (H1a, H1b, H2, H3) y responde H4 y H5. Si hay tiempo, H6: Compartir desde Overlay hacia la sonda.',
-        en: 'H: Overlay ON and the tray pen. Write a mark with the pen, move the content with a finger (H1a, H1b, H2, H3) and answer H4 and H5. If time, H6: Share from Overlay to the probe.' },
-      { num: 8, targets: ['F'],
-        es: 'F: comprobaciones de Chrome.',
-        en: 'F: Chrome checks.' },
-      { num: 9, targets: ['G', 'G2'],
+        es: 'Toca Enviar resultados y haz la prueba de envío (resumen vacío); anota qué canales ofrece la página. Si ninguno funciona, planea Exportar JSON y Copiar JSON (paso 7).',
+        en: 'Tap Send results and run the test send (empty summary); note which channels the page offers. If none works, plan for Export JSON and Copy JSON (step 7).' },
+      { num: 2, targets: ['P'],
+        es: 'P1–P3 con Overlay cerrado: escribe en el panel con la punta fina, la punta gruesa y el lápiz inclinado más de 45°. Tras Parar, responde si Overlay se abrió solo.',
+        en: 'P1–P3 with Overlay closed: write on the pad with the thin nib, the thick nib, and the pen tilted over 45°. After Stop, answer whether Overlay opened by itself.' },
+      { num: 3, targets: ['P'],
+        es: 'P4: arrastra un dedo por el panel y luego pasa la palma.',
+        en: 'P4: drag a finger across the pad, then wipe with your palm.' },
+      { num: 4, targets: ['P'],
+        es: 'P5: abre Overlay, toca su herramienta Seleccionar / puntero y escribe en el panel con la punta fina.',
+        en: 'P5: open Overlay, tap its Select / pointer tool, then write on the pad with the thin nib.' },
+      { num: 5, targets: ['P'],
+        es: 'Si hay tiempo: P6 en pantalla completa (y en la sonda instalada), P7 importar lo que guardó Overlay, P8 el lápiz fuera de la página (WPS Office).',
+        en: 'If time: P6 in fullscreen (and in the installed probe), P7 import what Overlay saved, P8 the pen outside the page (WPS Office).' },
+      { num: 6, targets: ['H'],
+        es: 'Si hay tiempo: H3 y H3b con Overlay ON. Marca junto a la fila 08, arrastra al menos 400 px en una dirección y no toques Restablecer. Luego H5g (ajuste del lápiz) y H6 (Compartir desde Overlay).',
+        en: 'If time: H3 and H3b with Overlay ON. Mark beside row 08, drag at least 400 px in one direction and do not press Reset. Then H5g (pen setting) and H6 (Share from Overlay).' },
+      { num: 7, targets: ['G', 'G2'],
         es: 'Exporta el JSON y luego Enviar resultados (Compartir → tu correo o Drive; o Correo con resumen). Copia el registro. Deja la pestaña abierta hasta que el archivo esté en Descargas y el envío diga «entregado» (compartir, correo) o «enviado» (solo relay), o tengas el resumen en tu bandeja. Marca «Llegó» cuando lo veas.',
         en: 'Export the JSON, then Send results (Share → your email or Drive; or Email summary). Copy the log. Leave the tab open until the file is in Downloads and the send reads “handed” (share, email) or “sent” (relay only), or the summary is in your inbox. Tick “Arrived” once you have seen it.' }
     ],
@@ -105,6 +154,8 @@
     }
   };
 
+  // AC2: Android Chrome in desktop-site mode reports an X11 Linux UA but keeps the arm platform string.
+  // GX itself is confirmed only by the GX model the operator types (isGxModel), never by the classifier.
   function classifyHost(info) {
     const ua = (info.userAgent || '').toLowerCase();
     const maxTouchPoints = Number(info.maxTouchPoints || 0);
@@ -126,7 +177,6 @@
       };
     }
 
-    // Check for GX Android
     const isAndroid = /android/.test(ua);
     const isChrome = /chrome/.test(ua) && !/edg/.test(ua);
     const hasTouch = maxTouchPoints > 0;
@@ -137,6 +187,14 @@
         classification: 'gx-android',
         confidence: isLargeScreen ? 0.85 : 0.65,
         reason: 'Android Chrome with multi-touch surface'
+      };
+    }
+
+    if (!isAndroid && hasTouch && /^linux (arm|aarch64)/i.test(platform) && /x11|linux/.test(ua)) {
+      return {
+        classification: 'android-desktop-ua',
+        confidence: 0.7,
+        reason: 'Linux arm platform with touch and an X11 desktop UA: Android Chrome in desktop-site mode'
       };
     }
 
@@ -159,136 +217,271 @@
     return typeof text === 'string' && text.trim().length > 0;
   }
 
+  // GX model as typed on card A (Settings → About): SBID-GX…, or a GX model number.
+  function isGxModel(text) {
+    return typeof text === 'string' && /sbid-?gx|\bgx[\s-]?\d|\bgx\b/i.test(text);
+  }
+
   // Terminal = pass | fail | na, and na only counts with a reason (idle skip-without-reason is not terminal).
   function isTerminal(item) {
     if (!item || !TERMINAL.includes(item.status)) return false;
     return item.status !== 'na' || hasReason(item.notes);
   }
 
-  function computeEvidenceComplete(runData) {
-    const missing = [];
-    const reasons = [];
-    const scenarios = runData.scenarios || {};
+  /* ------------------------------------------------------------------ scenario P: pen path (spec v2 §Add) */
 
-    // Rule 1: GX board host (classification gx-android, or operator notes record the GX model)
-    const hostClass = runData.host && runData.host.classification;
-    const gxModel = runData.operator && runData.operator.gxModel;
-    const gxByNotes = typeof gxModel === 'string' && /sbid-?gx|\bgx\b/i.test(gxModel);
-    if (hostClass !== 'gx-android' && !gxByNotes) {
-      missing.push('host:gx-android');
-      reasons.push(`Host classified as '${hostClass}', not 'gx-android', and no GX model in operator notes`);
-    }
+  const P_IDS = Object.keys(BILINGUAL.penTrials);
+  const P_REQUIRED = P_IDS.filter((id) => BILINGUAL.penTrials[id].required);
+  const P_OPTIONAL = P_IDS.filter((id) => !BILINGUAL.penTrials[id].required);
+  const P_QUESTIONS = {};
+  for (const id of P_IDS) P_QUESTIONS[id] = BILINGUAL.penTrials[id].ask.map((q) => q.key);
+  const P_TEXT_QUESTIONS = ['filePath'];
+  const ANSWERS = ['yes', 'no', 'unknown'];
+  const POINTER_KINDS = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'];
 
-    // Rule 2: A, B, C, E must be terminal
-    for (const scId of ['A', 'B', 'C', 'E']) {
-      const sc = scenarios[scId];
-      if (!isTerminal(sc)) {
-        missing.push(`scenario:${scId}`);
-        const why = sc && sc.status === 'na' ? 'n/a without a reason' : (sc ? sc.status : 'missing');
-        reasons.push(`Scenario ${scId} is '${why}', must be terminal (pass, fail or n/a with a reason)`);
-      }
-    }
+  function emptyPTrial(id) {
+    const t = { answers: {}, notes: '', na: false, timeline: [], truncated: false, counts: {}, stats: null, taps: [], recordedAt: null };
+    if (id === 'P6') { t.fullscreenGranted = null; t.displayMode = null; }
+    if (id === 'P7') t.file = null;
+    return t;
+  }
 
-    // Rule 4: B records an explicit sbPresent (true or false)
-    const scB = scenarios.B;
-    if (isTerminal(scB) && !(scB.payload && typeof scB.payload.sbPresent === 'boolean')) {
-      missing.push('scenario:B:sbPresent');
-      reasons.push('Scenario B did not record an explicit sbPresent (true or false)');
-    }
+  function newPen() {
+    const trials = {};
+    for (const id of P_IDS) trials[id] = emptyPTrial(id);
+    return { trials };
+  }
 
-    // Rule 3: every D trial terminal, and D3, D4, D6 performed with Overlay ON
-    const scD = scenarios.D;
-    if (!scD || !TERMINAL.includes(scD.status)) {
-      missing.push('scenario:D');
-      reasons.push('Scenario D overall is not terminal');
-    }
+  const penEvents = (t) => (t && t.stats && Number.isFinite(t.stats.events) ? t.stats.events : 0);
 
-    const trials = (scD && scD.trials) || {};
-    for (const tId of TRIAL_IDS) {
-      if (!isTerminal(trials[tId])) {
-        missing.push(`trial:${tId}`);
-        reasons.push(`Trial ${tId} is not terminal`);
-      }
-    }
+  // A trial is terminal with an answer to its question; P4 with ≥ 1 recorded event. n/a always needs a reason.
+  function isPTrialTerminal(id, t) {
+    if (!t || !P_QUESTIONS[id]) return false;
+    if (t.na === true) return hasReason(t.notes);
+    if (id === 'P4') return penEvents(t) >= 1;
+    const a = t.answers || {};
+    return P_QUESTIONS[id].every((q) => (P_TEXT_QUESTIONS.includes(q) ? hasReason(a[q]) : ANSWERS.includes(a[q])));
+  }
 
-    for (const tId of OVERLAY_ON_TRIALS) {
-      const tr = trials[tId];
-      if (tr && tr.overlayOn !== true) {
-        missing.push(`trial:${tId}:overlayOn`);
-        reasons.push(`Trial ${tId} must be performed with Overlay ON`);
-      }
-    }
+  function isPTrialTouched(t) {
+    return Boolean(t && (t.na || t.recordedAt || Object.keys(t.answers || {}).length));
+  }
 
-    const complete = missing.length === 0;
+  function median(values) {
+    if (!values.length) return null;
+    const s = values.slice().sort((a, b) => a - b);
+    const m = s.length >> 1;
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  }
+  const round2 = (n) => (n == null ? null : Math.round(n * 100) / 100);
+  const maxOf = (values) => (values.length ? values.reduce((a, b) => (b > a ? b : a), values[0]) : null);
+
+  // AC4: stats over every pointer event (fed before the timeline samples pointermove). Strokes run pointerdown →
+  // pointerup/pointercancel per pointerId; a stroke still open at the end counts with the events it has so far.
+  function createPenStats() {
+    const types = {};
+    const open = new Map();
+    let events = 0;
+    let maxPressure = 0;
+    let tilt = false;
+    const typeOf = (pt) => types[pt] || (types[pt] = { events: 0, down: 0, move: 0, up: 0, cancel: 0, widths: [], heights: [], maxPressure: 0, tilt: false, strokes: [] });
     return {
-      complete,
-      missing,
-      reasons
+      add(e) {
+        if (!e || !POINTER_KINDS.includes(e.kind)) return;
+        const pt = e.pointerType || 'unknown';
+        const s = typeOf(pt);
+        events++;
+        s.events++;
+        s[e.kind.slice(7)]++;
+        if (Number.isFinite(e.width)) s.widths.push(e.width);
+        if (Number.isFinite(e.height)) s.heights.push(e.height);
+        if (Number.isFinite(e.pressure)) {
+          if (e.pressure > s.maxPressure) s.maxPressure = e.pressure;
+          if (e.pressure > maxPressure) maxPressure = e.pressure;
+        }
+        if (e.tiltX || e.tiltY) { s.tilt = true; tilt = true; }
+        if (e.kind === 'pointerdown') {
+          const prev = open.get(e.pointerId);
+          if (prev) types[prev.type].strokes.push(prev.events);
+          open.set(e.pointerId, { type: pt, events: 1 });
+        } else if (open.has(e.pointerId)) {
+          const st = open.get(e.pointerId);
+          st.events++;
+          if (e.kind === 'pointerup' || e.kind === 'pointercancel') {
+            types[st.type].strokes.push(st.events);
+            open.delete(e.pointerId);
+          }
+        }
+      },
+      result() {
+        const strokesBy = {};
+        for (const pt of Object.keys(types)) strokesBy[pt] = types[pt].strokes.slice();
+        for (const st of open.values()) strokesBy[st.type].push(st.events);
+        const all = [];
+        const byType = {};
+        for (const pt of Object.keys(types)) {
+          const s = types[pt];
+          const strokes = strokesBy[pt];
+          all.push(...strokes);
+          byType[pt] = {
+            events: s.events, down: s.down, move: s.move, up: s.up, cancel: s.cancel,
+            width: { median: round2(median(s.widths)), max: round2(maxOf(s.widths)) },
+            height: { median: round2(median(s.heights)), max: round2(maxOf(s.heights)) },
+            maxPressure: round2(s.maxPressure),
+            tilt: s.tilt,
+            strokes: strokes.length,
+            eventsPerStroke: { median: median(strokes), max: maxOf(strokes) }
+          };
+        }
+        return {
+          events,
+          byType,
+          maxPressure: round2(maxPressure),
+          tiltReported: tilt,
+          strokes: all.length,
+          eventsPerStroke: { median: median(all), max: maxOf(all) }
+        };
+      }
     };
   }
 
-  /* ------------------------------------------------------------------ scenario H: Overlay follows content (spec v0.4 AC12–AC18) */
+  function computePenStats(entries) {
+    const st = createPenStats();
+    for (const e of Array.isArray(entries) ? entries : []) st.add(e);
+    return st.result();
+  }
 
-  const H_IDS = ['H1a', 'H1b', 'H2', 'H3'];
-  const H_MECH_IDS = ['H1a', 'H1b', 'H3'];
+  // The H recorder (cap 2000, sampled pointermove, `truncated`) plus exact stats over every pointer event.
+  function createPenRecorder(opts) {
+    const rec = createTrialRecorder(opts);
+    const st = createPenStats();
+    return {
+      add(evt) { st.add(evt); rec.add(evt); },
+      snapshot() { return Object.assign(rec.snapshot(), { stats: st.result() }); }
+    };
+  }
+
+  // The stored P trial. Answers, notes and the P6 / P7 extras come from the dock; timeline, counts and stats from the
+  // recorder. No recorder (never started) → an empty timeline and zero stats: still data.
+  function finalizePenTrial(id, result, recorder) {
+    if (!P_QUESTIONS[id]) throw new Error('unknown trial ' + id);
+    const r = result || {};
+    const snap = recorder ? recorder.snapshot() : { entries: [], counts: {}, truncated: false, stats: computePenStats([]) };
+    const out = Object.assign(emptyPTrial(id), {
+      answers: Object.assign({}, r.answers),
+      notes: typeof r.notes === 'string' ? r.notes : '',
+      timeline: snap.entries,
+      truncated: snap.truncated,
+      counts: snap.counts,
+      stats: snap.stats,
+      taps: Array.isArray(r.taps) ? r.taps.slice() : [],
+      recordedAt: recorder ? new Date().toISOString() : null
+    });
+    if (id === 'P6') {
+      out.fullscreenGranted = typeof r.fullscreenGranted === 'boolean' ? r.fullscreenGranted : null;
+      out.displayMode = typeof r.displayMode === 'string' ? r.displayMode : null;
+    }
+    if (id === 'P7' && r.file) out.file = r.file;
+    return out;
+  }
+
+  const fmtNum = (n) => (n == null ? '?' : String(Math.round(n * 10) / 10));
+
+  // "pen events: n · touch: n · median contact w×h: … per type" (spec v2 readout on the P card).
+  function penReadout(stats) {
+    const by = (stats && stats.byType) || {};
+    const n = (t) => (by[t] ? by[t].events : 0);
+    const sizes = Object.keys(by).filter((t) => by[t].width && by[t].width.median != null)
+      .map((t) => `${t} ${fmtNum(by[t].width.median)}×${fmtNum(by[t].height.median)}`);
+    const wh = sizes.length ? sizes.join(', ') : '—';
+    const mouse = n('mouse') ? ` · mouse: ${n('mouse')}` : '';
+    return {
+      es: `eventos de lápiz: ${n('pen')} · táctil: ${n('touch')}${mouse} · contacto mediano an×al: ${wh}`,
+      en: `pen events: ${n('pen')} · touch: ${n('touch')}${mouse} · median contact w×h: ${wh}`
+    };
+  }
+
+  // AC6 (P7): metadata only — MIME, byte size, pixel size, transparency, lastModified and the screen in device px.
+  // The bytes are read for the header and dropped; nothing here keeps or returns them.
+  function describeOverlayImport(bytes, meta) {
+    const m = meta || {};
+    const d = describeSharedFile(bytes, m.mime);
+    const dim = (v) => (Number.isFinite(v) && v > 0 ? Math.round(v) : null);
+    const lm = Number(m.lastModified);
+    const dpr = Number.isFinite(m.dpr) && m.dpr > 0 ? m.dpr : 1;
+    const px = (v) => (Number.isFinite(v) && v > 0 ? Math.round(v * dpr) : null);
+    return {
+      mime: d.mime,
+      byteSize: d.byteSize,
+      width: d.width == null ? dim(m.width) : d.width,
+      height: d.height == null ? dim(m.height) : d.height,
+      hasAlpha: d.hasAlpha,
+      lastModified: Number.isFinite(lm) && lm > 0 ? new Date(lm).toISOString() : null,
+      screenPx: { width: px(m.screenWidth), height: px(m.screenHeight) }
+    };
+  }
+
+  function isValidImport(f) {
+    return Boolean(f) && typeof f === 'object' && typeof f.mime === 'string' && Number.isFinite(f.byteSize);
+  }
+
+  /* ------------------------------------------------------------------ scenario H: H3 retest, H3b, H5g, H6 */
+
+  const H_IDS = ['H3', 'H3b'];
   const H_VERDICTS = {
-    H1a: ['follows', 'stays', 'partial', 'n/a'],
-    H1b: ['follows', 'stays', 'partial', 'n/a'],
-    H2: ['scales', 'stays', 'partial', 'n/a'],
-    H3: ['follows', 'stays', 'partial', 'n/a']
+    H3: ['follows', 'stays', 'partial', 'n/a'],
+    H3b: ['follows', 'stays', 'partial', 'n/a']
   };
-  const H5_IDS = ['H5a', 'H5b', 'H5c', 'H5d', 'H5e', 'H5f', 'H5g'];
-  const H5_ANSWERS = ['yes', 'no', 'unknown'];
-  const H5_AUTO_NOTE = 'n/a: H5e = no';
   const TIMELINE_CAP = 2000;
   const SIGNAL_BEFORE_MS = 2000;
   const SIGNAL_AFTER_MS = 1000;
 
   function emptyHTrial() {
-    return { verdict: null, overlayOn: false, notes: '', timeline: [], truncated: false, recalled: false };
+    return { verdict: null, overlayOn: false, notes: '', timeline: [], truncated: false, recalled: false, counts: {}, taps: [] };
   }
 
   function newOverlayFollow() {
     const trials = {};
     for (const id of H_IDS) trials[id] = emptyHTrial();
-    const h5 = {};
-    for (const id of H5_IDS) h5[id] = { answer: null, note: '' };
-    return { trials, taps: [], h4: '', h5 };
+    return { trials, h5g: { answer: null, note: '' }, h6: { status: 'idle', notes: '', files: [] } };
   }
 
-  // A trial is terminal once it holds a verdict; n/a only counts with a reason (same rule as D).
+  // A trial is terminal once it holds a verdict; n/a only counts with a reason.
   function isHTrialTerminal(trial) {
     if (!trial || typeof trial.verdict !== 'string') return false;
     if (trial.verdict === 'n/a') return hasReason(trial.notes);
-    return trial.verdict === 'follows' || trial.verdict === 'stays' || trial.verdict === 'partial' || trial.verdict === 'scales';
+    return trial.verdict === 'follows' || trial.verdict === 'stays' || trial.verdict === 'partial';
   }
 
-  function isGxHost(state) {
-    const cls = state.host && state.host.classification;
-    const model = state.operator && state.operator.gxModel;
-    return cls === 'gx-android' || (typeof model === 'string' && /sbid-?gx|\bgx\b/i.test(model));
+  const isH6Done = (h6) => Boolean(h6) && (h6.status === 'pass' || (h6.status === 'na' && hasReason(h6.notes)));
+
+  // P6, P7, P8, H3, H3b, H5g, H6 are optional: reported as done / open, never part of evidence.complete.
+  function optionalStatus(state) {
+    const s = state || {};
+    const pen = (s.pen && s.pen.trials) || {};
+    const of = s.overlayFollow || {};
+    const tr = of.trials || {};
+    const done = [];
+    const open = [];
+    const put = (id, ok) => (ok ? done : open).push(id);
+    for (const id of P_OPTIONAL) put(id, isPTrialTerminal(id, pen[id]));
+    for (const id of H_IDS) put(id, isHTrialTerminal(tr[id]));
+    put('H5g', Boolean(of.h5g) && ANSWERS.includes(of.h5g.answer));
+    put('H6', isH6Done(of.h6));
+    return { done, open };
   }
 
-  // overlayFollow.complete: H1a, H1b, H3 terminal with "Overlay was ON" ticked, on a GX host. Never touches evidence.complete.
-  function isHComplete(state) {
-    const trials = (state.overlayFollow && state.overlayFollow.trials) || {};
-    return isGxHost(state) && H_MECH_IDS.every((id) => isHTrialTerminal(trials[id]) && trials[id].overlayOn === true);
+  // Card status for H: idle until something is recorded, pass once all four optional items are done.
+  function hStatus(state) {
+    const opt = optionalStatus(state);
+    const hDone = opt.done.filter((id) => id[0] === 'H').length;
+    const of = (state && state.overlayFollow) || {};
+    const touched = hDone > 0 || H_IDS.some((id) => of.trials && of.trials[id] && of.trials[id].verdict) || (of.h6 && of.h6.status !== 'idle');
+    if (hDone === 4) return 'pass';
+    return touched ? 'running' : 'idle';
   }
 
-  // Literal AC15 (tech-plan D-A1): missing or n/a → inconclusive; H3 follows → image-track; any H1 follows and H3 stays →
-  // os-scroll; all stay → host-only; anything else (including any partial) → mixed. H2 refines zoom only and is ignored here.
-  function computeOverlayMechanism(trials) {
-    const t = trials || {};
-    const [a, b, c] = H_MECH_IDS.map((id) => (t[id] && t[id].verdict) || null);
-    const known = (v) => v === 'follows' || v === 'stays' || v === 'partial';
-    if (!known(a) || !known(b) || !known(c)) return 'inconclusive';
-    if (c === 'follows') return 'image-track';
-    if ((a === 'follows' || b === 'follows') && c === 'stays') return 'os-scroll';
-    if (a === 'stays' && b === 'stays' && c === 'stays') return 'host-only';
-    return 'mixed';
-  }
-
-  // AC13: the verdict stays refused until "Overlay was ON" is ticked; n/a is always possible with a reason.
+  // The verdict stays refused until "Overlay was ON" is ticked; n/a is always possible with a reason.
   function validateTrialVerdict(id, verdict, opts) {
     const o = opts || {};
     if (!H_VERDICTS[id]) return { ok: false, error: 'unknown-trial' };
@@ -298,15 +491,14 @@
     return { ok: true };
   }
 
-  // AC14: one reusable recorder per trial. Counts stay exact (pointer kinds are counted per pointerType). Stored entries are
-  // capped; pointermove is sampled (1 in 2) and may use at most half the cap so a long drag cannot starve the scroll /
-  // visibility / viewport events. Anything dropped past a cap flips `truncated`.
+  // One reusable recorder per trial. Counts stay exact (pointer kinds are counted per pointerType). Stored entries are
+  // capped; pointermove is sampled (1 in 2) and may use at most half the cap so a long drag cannot starve the other
+  // events. Anything dropped past a cap flips `truncated`.
   function createTrialRecorder(opts) {
     const cap = opts && Number.isFinite(opts.cap) && opts.cap > 0 ? opts.cap : TIMELINE_CAP;
     const moveCap = Math.max(1, Math.floor(cap / 2));
     const entries = [];
     const counts = {};
-    const lastTop = {};
     let truncated = false;
     let moves = 0;
     let storedMoves = 0;
@@ -314,11 +506,6 @@
       add(evt) {
         const e = Object.assign({}, evt);
         const kind = e.kind;
-        if (kind === 'scroll') {
-          const prev = lastTop[e.target] || 0;
-          e.delta = e.scrollTop - prev;
-          lastTop[e.target] = e.scrollTop;
-        }
         if (typeof kind === 'string' && kind.startsWith('pointer')) {
           const pt = e.pointerType || 'unknown';
           counts[kind] = counts[kind] || {};
@@ -349,8 +536,8 @@
     return n;
   }
 
-  // The stored trial: { verdict, overlayOn, notes, timeline } plus `truncated` and `recalled` (no page events between Start
-  // and Stop: the verdict was given from memory after Overlay was closed). An empty timeline is data.
+  // The stored H trial: { verdict, overlayOn, notes, timeline, truncated, recalled, counts, taps }. `recalled` = no page
+  // events between Start and Stop: the verdict was given from memory after Overlay was closed. An empty timeline is data.
   function finalizeTrial(id, result, recorder) {
     if (!H_VERDICTS[id]) throw new Error('unknown trial ' + id);
     const r = result || {};
@@ -361,11 +548,13 @@
       notes: typeof r.notes === 'string' ? r.notes : '',
       timeline: snap.entries,
       truncated: snap.truncated,
-      recalled: totalEvents(snap.counts) === 0
+      recalled: totalEvents(snap.counts) === 0,
+      counts: snap.counts,
+      taps: Array.isArray(r.taps) ? r.taps.slice() : []
     };
   }
 
-  // Page-visible events from 2 s before to 1 s after each "Overlay is open now" tap (spec feedback 3). No taps → [].
+  // Page-visible events from 2 s before to 1 s after each "Overlay is open now" tap. No taps → [].
   function computeOverlaySignals(taps, entries) {
     const list = Array.isArray(entries) ? entries : [];
     return (Array.isArray(taps) ? taps : []).map((tapAt) => ({
@@ -374,19 +563,21 @@
     }));
   }
 
-  // AC12 / AC18: the three surfaces share the same numbered content; none draws ink; each marks row 008.
+  // No surface draws ink. S-xform moves the rows with a CSS transform (H3); S-canvas redraws the same rows on a
+  // <canvas> with no CSS transform (H3b); S-pad is the blank P pad. All three own every gesture (touch-action: none).
   const SURFACES = {
-    'S-doc': { id: 'S-doc', trials: ['H1a', 'H2'], scroll: 'document', touchAction: 'auto', overscroll: 'auto', pageZoom: true },
-    'S-box': { id: 'S-box', trials: ['H1b'], scroll: 'inner', touchAction: 'auto', overscroll: 'contain', pageZoom: true, heightFraction: 0.7 },
-    'S-xform': { id: 'S-xform', trials: ['H3'], scroll: 'transform', touchAction: 'none', overscroll: 'none', pageZoom: false }
+    'S-xform': { id: 'S-xform', trials: ['H3'], scroll: 'transform', touchAction: 'none', rows: 120, targetRow: 8 },
+    'S-canvas': { id: 'S-canvas', trials: ['H3b'], scroll: 'canvas', touchAction: 'none', rows: 120, targetRow: 8 },
+    'S-pad': { id: 'S-pad', trials: P_IDS.slice(), scroll: 'none', touchAction: 'none', rows: 0, targetRow: null }
   };
   function surfaceSpec(id) {
     if (!SURFACES[id]) return null;
-    return Object.assign({ rows: 120, rowHeight: 72, minViewportHeights: 4, ink: false, targetRow: 8 }, SURFACES[id]);
+    return Object.assign({ rowHeight: 72, ink: false, overscroll: 'none', pageZoom: false }, SURFACES[id]);
   }
-  const SURFACE_FOR_TRIAL = { H1a: 'S-doc', H1b: 'S-box', H2: 'S-doc', H3: 'S-xform' };
+  const SURFACE_FOR_TRIAL = { H3: 'S-xform', H3b: 'S-canvas' };
+  for (const id of P_IDS) SURFACE_FOR_TRIAL[id] = 'S-pad';
 
-  // AC18: the trial dock stays reachable when the visual viewport is zoomed. `tracked` carries what the controller needs to
+  // The trial dock stays reachable when the visual viewport is zoomed. `tracked` carries what the controller needs to
   // place it on the visible area; the badge is the visible fallback.
   function dockPlacement(vv) {
     const scale = vv && Number.isFinite(vv.scale) ? vv.scale : 1;
@@ -402,7 +593,7 @@
     };
   }
 
-  // H6 (AC17): metadata only, never the content. PNG and JPEG headers are parsed; anything else reports size and mime.
+  // H6 and P7: metadata only, never the content. PNG and JPEG headers are parsed; anything else reports size and mime.
   function describeSharedFile(bytes, mime) {
     const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0);
     const out = { mime: String(mime || ''), byteSize: u8.length, width: null, height: null, hasAlpha: null };
@@ -441,11 +632,46 @@
     return out;
   }
 
+  /* ------------------------------------------------------------------ evidence.complete (spec v2 §Completeness) */
+
+  // complete = GX model entered AND A terminal AND P1–P5 terminal. Optional items are reported in `optional`.
+  function computeEvidenceComplete(runData) {
+    const missing = [];
+    const reasons = [];
+    const scenarios = runData.scenarios || {};
+    const op = runData.operator || {};
+
+    if (!isGxModel(op.gxModel)) {
+      missing.push('operator:gxModel');
+      reasons.push('No GX model (SBID-GX…) entered on card A');
+    }
+
+    const a = scenarios.A;
+    if (!isTerminal(a)) {
+      missing.push('scenario:A');
+      const why = a && a.status === 'na' ? 'n/a without a reason' : (a ? a.status : 'missing');
+      reasons.push(`Scenario A is '${why}', must be terminal (pass, fail or n/a with a reason)`);
+    }
+
+    const trials = (runData.pen && runData.pen.trials) || {};
+    for (const id of P_REQUIRED) {
+      if (!isPTrialTerminal(id, trials[id])) {
+        missing.push('trial:' + id);
+        const t = trials[id];
+        const why = t && t.na ? 'n/a without a reason' : id === 'P4' ? 'without a recorded event' : 'without an answer';
+        reasons.push(`Trial ${id} is ${why}`);
+      }
+    }
+
+    return { complete: missing.length === 0, missing, reasons, optional: optionalStatus(runData) };
+  }
+
   /* ------------------------------------------------------------------ G2: send results (spec v0.4 AC19–AC24, AC27, AC28) */
 
   const EMAIL_RE = /^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
   const TRUNC_LINE = '…truncated; full JSON in Downloads';
   const MAILTO_BODY_MAX = 1500;
+  const SUMMARY_MAX = 1500;
   const RELAY_TIMEOUT_MS = 15000;
   const SETTINGS_KEY = 'smart-board-probe:settings';
   const DELIVERY_OUTCOME_OK = {
@@ -468,15 +694,14 @@
     return u;
   }
 
-  // run state of a visit: finished once A–E are terminal, partial once anything moved, else empty
+  // run state of a visit: finished once A and P are terminal, partial once anything moved, else empty
   function computeRunState(list) {
     const items = Array.isArray(list) ? list : [];
     const terminal = (s) => s === 'pass' || s === 'fail' || s === 'na' || s === 'n/a';
     const by = {};
     for (const s of items) by[s.id] = s;
-    if (['A', 'B', 'C', 'D', 'E'].every((id) => by[id] && terminal(by[id].status))) return 'finished';
-    const touched = items.some((s) => s.status !== 'idle' || (Array.isArray(s.trials) && s.trials.some((t) => t.status !== 'idle')));
-    return touched ? 'partial' : 'empty';
+    if (['A', 'P'].every((id) => by[id] && terminal(by[id].status))) return 'finished';
+    return items.some((s) => s.status && s.status !== 'idle') ? 'partial' : 'empty';
   }
 
   function exportFilename(date, ext) {
@@ -489,60 +714,64 @@
     return { name: exportFilename(date, 'json') + '.txt', type: 'text/plain', content: json };
   }
 
-  // Pure summary of a run (AC22). The same text feeds the share text, the mailto body and "Copy log (short)". It reads the
-  // export only; settings, recipient, relay URL and visit code can never appear in it.
+  const ASK_SHORT = { overlayOpened: 'Overlay opened', passedThrough: 'pass-through', overlayDrew: 'Overlay drew' };
+
+  function penTrialLine(id, t) {
+    if (!t || !isPTrialTouched(t)) return `${id} -`;
+    if (t.na) return `${id} n/a — ${clip(oneLine(t.notes), 40)}`;
+    const bits = [id];
+    const a = t.answers || {};
+    for (const q of P_QUESTIONS[id]) {
+      if (q === 'filePath') bits.push(`path: ${a.filePath ? clip(oneLine(a.filePath), 40) : '-'}`);
+      else bits.push(`${ASK_SHORT[q]}=${a[q] || '-'}`);
+    }
+    const by = (t.stats && t.stats.byType) || {};
+    const ev = (pt) => (by[pt] ? by[pt].events : 0);
+    if (t.stats) {
+      const wh = ['pen', 'touch'].filter((pt) => by[pt] && by[pt].width.median != null).map((pt) => `${pt} ${fmtNum(by[pt].width.median)}×${fmtNum(by[pt].height.median)}`);
+      bits.push(`pen ${ev('pen')} touch ${ev('touch')}${wh.length ? ' w×h ' + wh.join(' ') : ''}`);
+    }
+    if (id === 'P6') bits.push(`fullscreen=${t.fullscreenGranted == null ? '-' : t.fullscreenGranted ? 'granted' : 'refused'} mode=${t.displayMode || '-'}`);
+    if (id === 'P7' && t.file) bits.push(`${t.file.mime || '?'} ${t.file.width || '?'}×${t.file.height || '?'} alpha=${t.file.hasAlpha == null ? '?' : t.file.hasAlpha ? 'yes' : 'no'}`);
+    if (t.truncated) bits.push('truncated');
+    return bits.join(' · ') + (t.notes ? ' — ' + clip(oneLine(t.notes), 30) : '');
+  }
+
+  // Pure summary of a run (AC22). The same text feeds the share text, the mailto body and "Copy short". It reads the
+  // export only; settings, recipient, relay URL and visit code can never appear in it. Never longer than 1500 chars.
   function buildSummary(x) {
     const p = x || {};
     const ev = p.evidence || {};
-    const fp = p.fingerprint || {};
+    const host = p.host || {};
+    const op = p.operator || {};
     const list = Array.isArray(p.scenarios) ? p.scenarios : [];
     const by = {};
     for (const s of list) by[s.id] = s;
     const status = (id) => (by[id] && by[id].status) || 'idle';
-    const note = (s) => (s && s.notes ? ' — ' + clip(oneLine(s.notes), 70) : '');
-    const cls = p.hostClassification || fp.classification || 'other';
-    const conf = Number.isFinite(fp.confidence) ? ` (${Math.round(fp.confidence * 100)} %)` : '';
+    const note = (s) => (s && s.notes ? ' — ' + clip(oneLine(s.notes), 60) : '');
+    const cls = host.classification || 'other';
+    const conf = Number.isFinite(host.confidence) ? ` (${Math.round(host.confidence * 100)} %)` : '';
     const date = String(p.finishedAt || p.exportedAt || p.startedAt || '').slice(0, 10);
-    const raw = (id) => (by[id] && by[id].raw && typeof by[id].raw === 'object' ? by[id].raw : {});
+    const pen = (p.pen && p.pen.trials) || {};
+    const of = p.overlayFollow || {};
+    const tr = of.trials || {};
     const lines = [];
     lines.push(`Probe ${cls}${conf} ${date} complete=${ev.complete === true}`);
     lines.push(`run=${computeRunState(list)} · evidence.complete=${ev.complete === true}`);
-    const sb = raw('B').sbPresent;
-    lines.push(`sbPresent=${typeof sb === 'boolean' ? sb : 'unknown'}` + (raw('B').scriptLoad ? ` · scriptLoad=${raw('B').scriptLoad}` : ''));
-    const op = fp.operator || p.operator || {};
-    if (op.gxModel) lines.push(`GX model: ${clip(oneLine(op.gxModel), 60)}`);
+    lines.push(`GX model: ${op.gxModel ? clip(oneLine(op.gxModel), 40) : '-'}${op.browsers ? ' · browser: ' + clip(oneLine(op.browsers), 30) : ''}`);
     lines.push(`A ${status('A')}${note(by.A)}`);
-    lines.push(`B ${status('B')}${note(by.B)}`);
-    const types = raw('C').pointerTypesObserved;
-    lines.push(`C ${status('C')}${Array.isArray(types) && types.length ? ' · ' + types.join(',') : ''}${note(by.C)}`);
-    lines.push(`D ${status('D')}${note(by.D)}`);
-    const dTrials = by.D && Array.isArray(by.D.trials) ? by.D.trials : [];
-    for (const tid of TRIAL_IDS) {
-      const t = dTrials.find((x2) => x2.id === tid) || { status: 'idle' };
-      const res = t.result || t.resultOn || t.resultOff;
-      lines.push(`  ${tid} ${t.status}${t.overlayOn ? ' · Overlay ON' : ''}${t.freezeOn ? ' · Freeze ON' : ''}${res ? ' · ' + res : ''}${t.notes ? ' — ' + clip(oneLine(t.notes), 50) : ''}`);
-    }
-    const e = raw('E');
-    const eBits = [];
-    if (e.step1 && e.step1.verdict) eBits.push(`own ink: ${e.step1.verdict}`);
-    if (e.step2 && e.step2.verdict) eBits.push(`Overlay ink: ${e.step2.verdict}`);
-    lines.push(`E ${status('E')}${eBits.length ? ' · ' + eBits.join(' · ') : ''}${note(by.E)}`);
-    const of = p.overlayFollow;
-    if (of && typeof of === 'object') {
-      const tr = of.trials || {};
-      lines.push(`H ${status('H')} · overlayFollow.mechanism=${of.mechanism || 'inconclusive'} · H complete=${of.complete === true}`);
-      lines.push('  ' + H_IDS.map((id) => `${id} ${(tr[id] && tr[id].verdict) || '-'}`).join(' · '));
-      const h5 = of.h5 || {};
-      const answered = H5_IDS.filter((id) => h5[id] && h5[id].answer);
-      if (answered.length) lines.push('  ' + answered.map((id) => `${id} ${h5[id].answer}${h5[id].note ? ' (' + clip(oneLine(h5[id].note), 40) + ')' : ''}`).join(' · '));
-      if (of.h4) lines.push('  H4: ' + clip(oneLine(of.h4), 120));
-    } else {
-      lines.push(`H ${status('H')}`);
-    }
-    lines.push(`F ${status('F')}${note(by.F)}`);
+    lines.push(`P ${status('P')} · P1–P5 ${P_REQUIRED.filter((id) => isPTrialTerminal(id, pen[id])).length}/5${note(by.P)}`);
+    for (const id of P_IDS) lines.push('  ' + penTrialLine(id, pen[id]));
+    const hBits = H_IDS.map((id) => `${id} ${(tr[id] && tr[id].verdict) || '-'}${tr[id] && tr[id].notes ? ' (' + clip(oneLine(tr[id].notes), 40) + ')' : ''}`);
+    const h5g = of.h5g || {};
+    hBits.push(`H5g ${h5g.answer || '-'}${h5g.note ? ' (' + clip(oneLine(h5g.note), 40) + ')' : ''}`);
+    hBits.push(`H6 ${(of.h6 && of.h6.status) || 'idle'}`);
+    lines.push('H ' + hBits.join(' · '));
     lines.push(`G ${status('G')}${note(by.G)}`);
+    const opt = ev.optional && Array.isArray(ev.optional.done) ? ev.optional.done : [];
+    lines.push(`optional done: ${opt.length ? opt.join(',') : '-'}`);
     lines.push(`started ${p.startedAt || '-'} · finished ${p.finishedAt || '-'}`);
-    return lines.join('\n');
+    return clip(lines.join('\n'), SUMMARY_MAX);
   }
 
   function buildMailto(opts) {
@@ -640,55 +869,64 @@
     return { load, save, forget };
   }
 
-  function compactScenario(sc) {
-    const out = { id: sc.id, status: sc.status, notes: clip(sc.notes || '', 300) };
-    const raw = sc.raw && typeof sc.raw === 'object' ? sc.raw : {};
-    if (sc.id === 'D' && Array.isArray(sc.trials)) {
-      out.trials = sc.trials.map((t) => ({
-        id: t.id, status: t.status, overlayOn: t.overlayOn === true, freezeOn: t.freezeOn === true, eventsReceived: t.eventsReceived || 0,
-        result: t.result || t.resultOn || null, notes: clip(t.notes || '', 200)
-      }));
+  function compactPenTrial(id, t) {
+    const by = (t.stats && t.stats.byType) || {};
+    const byType = {};
+    for (const pt of Object.keys(by)) {
+      const s = by[pt];
+      byType[pt] = { events: s.events, width: s.width, height: s.height, maxPressure: s.maxPressure, tilt: s.tilt, strokes: s.strokes, eventsPerStroke: s.eventsPerStroke };
     }
-    if (sc.id === 'B') { out.sbPresent = raw.sbPresent; out.scriptLoad = raw.scriptLoad; }
-    if (sc.id === 'C') { out.pointerTypesObserved = raw.pointerTypesObserved; out.maxSimultaneousPointers = raw.maxSimultaneousPointers; }
-    if (sc.id === 'E') {
-      out.step1 = { verdict: raw.step1 && raw.step1.verdict, overlayOn: raw.step1 && raw.step1.overlayOn };
-      out.step2 = { verdict: raw.step2 && raw.step2.verdict, overlayOn: raw.step2 && raw.step2.overlayOn, note: clip(raw.step2 && raw.step2.note, 200) };
-    }
-    if (sc.id === 'H6' && Array.isArray(raw.files)) out.files = raw.files;
+    const answers = {};
+    for (const q of P_QUESTIONS[id]) if (t.answers && t.answers[q] != null) answers[q] = clip(t.answers[q], 200);
+    const out = { answers, notes: clip(t.notes || '', 200), na: t.na === true, events: penEvents(t), byType, truncated: t.truncated === true, taps: Array.isArray(t.taps) ? t.taps.length : 0 };
+    if (id === 'P6') { out.fullscreenGranted = t.fullscreenGranted; out.displayMode = t.displayMode; }
+    if (id === 'P7') out.file = t.file || null;
     return out;
   }
 
-  // AC23: the relay gets status, notes, verdicts, fingerprint and overlayFollow without timelines. Full JSON stays Export/Share.
+  // The Worker whitelist (worker/relay-core.mjs) takes scenarios[] entries with an id and a status, so P rides there.
+  function compactScenario(sc, pen) {
+    const out = { id: sc.id, status: sc.status, notes: clip(sc.notes || '', 300) };
+    if (sc.id === 'P') {
+      out.trials = {};
+      for (const id of P_IDS) out.trials[id] = compactPenTrial(id, (pen && pen[id]) || emptyPTrial(id));
+    }
+    return out;
+  }
+
+  // AC23: the relay gets status, notes, answers, stats, fingerprint and overlayFollow without timelines. Full JSON
+  // stays Export/Share. The top-level keys are the Worker's whitelist; the v2 export keys map onto it.
   function compactRelayPayload(x) {
     const p = x || {};
-    const fp = p.fingerprint || {};
+    const host = p.host || {};
+    const op = p.operator || {};
     const list = Array.isArray(p.scenarios) ? p.scenarios : [];
     const out = { v: 1, runId: String(p.runId || '') };
     if (typeof p.startedAt === 'string') out.startedAt = p.startedAt;
     if (typeof p.finishedAt === 'string') out.finishedAt = p.finishedAt;
     out.runState = computeRunState(list);
     out.complete = !!(p.evidence && p.evidence.complete === true);
-    out.hostClassification = p.hostClassification || fp.classification || 'other';
+    out.hostClassification = host.classification || 'other';
     out.fingerprint = {
-      classification: fp.classification, confidence: fp.confidence, userAgent: clip(fp.userAgent, 300), maxTouchPoints: fp.maxTouchPoints,
-      platform: fp.platform, vendor: fp.vendor, screenWidth: fp.screenWidth, screenHeight: fp.screenHeight, dpr: fp.dpr,
-      standalone: fp.standalone, protocol: fp.protocol, isSecureContext: fp.isSecureContext,
-      operator: fp.operator ? { gxModel: clip(fp.operator.gxModel, 80), browsers: clip(fp.operator.browsers, 80), overlayAtStart: fp.operator.overlayAtStart, freezeAtStart: fp.operator.freezeAtStart } : undefined
+      classification: host.classification, confidence: host.confidence, userAgent: clip(host.userAgent, 300), maxTouchPoints: host.maxTouchPoints,
+      platform: host.platform, vendor: host.vendor, screenWidth: host.screenWidth, screenHeight: host.screenHeight, dpr: host.dpr,
+      standalone: host.standalone, protocol: host.protocol, isSecureContext: host.isSecureContext,
+      operator: { gxModel: clip(op.gxModel, 80), browsers: clip(op.browsers, 80) }
     };
-    out.scenarios = list.map(compactScenario);
+    out.scenarios = list.map((sc) => compactScenario(sc, p.pen && p.pen.trials));
     const of = p.overlayFollow;
     if (of && typeof of === 'object') {
       const trials = {};
       for (const id of H_IDS) {
         const t = (of.trials && of.trials[id]) || {};
-        trials[id] = { verdict: t.verdict == null ? null : t.verdict, overlayOn: t.overlayOn === true, notes: clip(t.notes || '', 300), recalled: t.recalled === true, truncated: t.truncated === true, counts: t.counts };
+        trials[id] = { verdict: t.verdict == null ? null : t.verdict, overlayOn: t.overlayOn === true, notes: clip(t.notes || '', 300), recalled: t.recalled === true, truncated: t.truncated === true, counts: t.counts, taps: Array.isArray(t.taps) ? t.taps.length : 0, view: t.view };
       }
-      const h5 = {};
-      for (const id of H5_IDS) h5[id] = { answer: (of.h5 && of.h5[id] && of.h5[id].answer) || null, note: clip(of.h5 && of.h5[id] && of.h5[id].note, 200) };
+      const h5g = of.h5g || {};
+      const h6 = of.h6 || {};
       out.overlayFollow = {
-        mechanism: of.mechanism, complete: of.complete === true, trials, h4: clip(of.h4 || '', 1000), h5,
-        signals: (of.signals || []).map((s) => ({ tapAt: s.tapAt, count: s.events.length, kinds: Array.from(new Set(s.events.map((ev) => ev.kind))) }))
+        trials,
+        h5g: { answer: h5g.answer || null, note: clip(h5g.note, 200) },
+        h6: { status: h6.status || 'idle', notes: clip(h6.notes, 200), files: Array.isArray(h6.files) ? h6.files.slice(-10) : [] }
       };
     }
     // The Worker whitelist caps delivery[] at 50 (worker/relay-core.mjs); keep the newest, or the 51st send would be a 400.
@@ -701,14 +939,18 @@
   function notesStats(x) {
     const p = x || {};
     const texts = [];
-    for (const s of Array.isArray(p.scenarios) ? p.scenarios : []) {
-      if (s.notes) texts.push(s.notes);
-      if (Array.isArray(s.trials)) for (const t of s.trials) if (t.notes) texts.push(t.notes);
+    for (const s of Array.isArray(p.scenarios) ? p.scenarios : []) if (s.notes) texts.push(s.notes);
+    const pen = (p.pen && p.pen.trials) || {};
+    for (const id of P_IDS) {
+      const t = pen[id];
+      if (!t) continue;
+      if (t.notes) texts.push(t.notes);
+      if (t.answers && t.answers.filePath) texts.push(t.answers.filePath);
     }
     const of = p.overlayFollow || {};
     for (const id of H_IDS) if (of.trials && of.trials[id] && of.trials[id].notes) texts.push(of.trials[id].notes);
-    if (of.h4) texts.push(of.h4);
-    for (const id of H5_IDS) if (of.h5 && of.h5[id] && of.h5[id].note) texts.push(of.h5[id].note);
+    if (of.h5g && of.h5g.note) texts.push(of.h5g.note);
+    if (of.h6 && of.h6.notes) texts.push(of.h6.notes);
     return { count: texts.length, chars: texts.reduce((n, t) => n + String(t).length, 0) };
   }
 
@@ -786,30 +1028,50 @@
     return { relayUrl, visitCode, cleanedUrl: String(href || '').replace(/#.*$/, '') };
   }
 
+  /* ------------------------------------------------------------------ stored runs: current schema vs an older one (AC8) */
+
+  // 'current' = this schema (0.2.x), restorable. 'old' = any other schema version (v1 0.1.x): never restored, offered as
+  // a raw download. 'invalid' = unreadable.
+  function inspectSavedRun(raw) {
+    let obj;
+    try { obj = JSON.parse(raw); } catch (_) { return { kind: 'invalid', version: null }; }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { kind: 'invalid', version: null };
+    const version = typeof obj.version === 'string' ? obj.version : null;
+    if (version && SCHEMA_RE.test(version)) return { kind: 'current', version };
+    return { kind: 'old', version, startedAt: typeof obj.startedAt === 'string' ? obj.startedAt : null };
+  }
+
+  // "Export old visit": the stored text, byte for byte. The name carries the old version and the old visit's start.
+  function oldVisitFile(raw, info) {
+    const i = info || {};
+    const started = i.startedAt ? new Date(i.startedAt) : null;
+    const when = started && !isNaN(started) ? started : new Date();
+    const ver = String(i.version || 'unknown').replace(/[^0-9A-Za-z.]/g, '');
+    return { name: `probe-v${ver}-` + exportFilename(when, 'json').slice('probe-'.length), type: 'application/json', content: String(raw) };
+  }
+
   function emptyScenario(extra) {
     return Object.assign({ status: 'idle', payload: null, notes: '' }, extra || {});
   }
 
-  // Restored states from an older build may lack newer keys.
+  // Restored states from an earlier 0.2 build may lack newer keys.
   function ensureShape(state) {
     const fresh = ProbeStore.prototype.createInitialState.call({});
-    if (!state.operator) state.operator = fresh.operator;
+    if (!state.operator || typeof state.operator !== 'object') state.operator = fresh.operator;
+    for (const k of Object.keys(fresh.operator)) if (typeof state.operator[k] !== 'string') state.operator[k] = fresh.operator[k];
     if (typeof state.activeSeconds !== 'number') state.activeSeconds = 0;
-    for (const key of Object.keys(fresh.scenarios)) {
-      if (!state.scenarios[key]) state.scenarios[key] = fresh.scenarios[key];
-    }
-    for (const key of Object.keys(fresh.scenarios.D.trials)) {
-      if (!state.scenarios.D.trials[key]) state.scenarios.D.trials[key] = fresh.scenarios.D.trials[key];
-    }
+    if (!state.scenarios || typeof state.scenarios !== 'object') state.scenarios = fresh.scenarios;
+    for (const key of Object.keys(fresh.scenarios)) if (!state.scenarios[key]) state.scenarios[key] = fresh.scenarios[key];
+    if (!state.pen || typeof state.pen !== 'object' || !state.pen.trials) state.pen = fresh.pen;
+    for (const id of P_IDS) if (!state.pen.trials[id]) state.pen.trials[id] = emptyPTrial(id);
     if (!Array.isArray(state.log)) state.log = [];
     if (!state.overlayFollow || typeof state.overlayFollow !== 'object') state.overlayFollow = fresh.overlayFollow;
     const of = state.overlayFollow;
     if (!of.trials || typeof of.trials !== 'object') of.trials = fresh.overlayFollow.trials;
     for (const id of H_IDS) if (!of.trials[id]) of.trials[id] = emptyHTrial();
-    if (!Array.isArray(of.taps)) of.taps = [];
-    if (typeof of.h4 !== 'string') of.h4 = '';
-    if (!of.h5 || typeof of.h5 !== 'object') of.h5 = fresh.overlayFollow.h5;
-    for (const id of H5_IDS) if (!of.h5[id]) of.h5[id] = { answer: null, note: '' };
+    if (!of.h5g || typeof of.h5g !== 'object') of.h5g = fresh.overlayFollow.h5g;
+    if (!of.h6 || typeof of.h6 !== 'object') of.h6 = fresh.overlayFollow.h6;
+    if (!Array.isArray(of.h6.files)) of.h6.files = [];
     if (!Array.isArray(state.delivery)) state.delivery = [];
     return state;
   }
@@ -823,7 +1085,7 @@
     createInitialState() {
       const now = new Date().toISOString();
       return {
-        version: '0.1.0',
+        version: SCHEMA_VERSION,
         runId: 'probe_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
         startedAt: now,
         exportedAt: null,
@@ -843,39 +1105,22 @@
           standalone: false,
           isSecureContext: true
         },
-        // Operator notes from scenario A / script step 2 (OQ1, OQ3). Overlay and Freeze are honor-system values.
-        operator: { overlayAtStart: 'unknown', freezeAtStart: 'unknown', gxModel: '', browsers: '' },
+        // Operator entries on card A: the GX model (the only GX confirmation) and which browser app ran the visit (OQ3).
+        operator: { gxModel: '', browsers: '' },
         evidence: {
           complete: false,
           missing: ['all'],
-          reasons: ['Initial unrun state']
+          reasons: ['Initial unrun state'],
+          optional: { done: [], open: P_OPTIONAL.concat(H_IDS, ['H5g', 'H6']) }
         },
         scenarios: {
           A: emptyScenario(),
-          B: emptyScenario(),
-          C: emptyScenario({ eventCount: 0 }),
-          D: {
-            status: 'idle',
-            notes: '',
-            trials: {
-              D1: { status: 'idle', overlayOn: false, eventsReceived: 0, notes: '' },
-              D2: { status: 'idle', overlayOn: false, eventsReceived: 0, notes: '' },
-              D3: { status: 'idle', overlayOn: false, eventsReceived: 0, notes: '' },
-              D4: { status: 'idle', overlayOn: false, eventsReceived: 0, notes: '' },
-              D5: { status: 'idle', overlayOn: false, freezeOn: false, eventsReceived: 0, notes: '' },
-              D6: { status: 'idle', overlayOn: false, eventsReceived: 0, notes: '' }
-            }
-          },
-          E: emptyScenario({ strokeCount: 0 }),
-          H: emptyScenario(),
-          H6: emptyScenario(),
-          F: emptyScenario(),
-          G: emptyScenario(),
-          iframe: emptyScenario(),
-          file: emptyScenario()
+          P: emptyScenario(),
+          G: emptyScenario()
         },
-        log: [],
+        pen: newPen(),
         overlayFollow: newOverlayFollow(),
+        log: [],
         delivery: []
       };
     }
@@ -901,91 +1146,83 @@
       this.persist();
     }
 
-    setTrialResult(trialId, status, details = {}) {
-      if (this.state.scenarios.D && this.state.scenarios.D.trials[trialId]) {
-        Object.assign(this.state.scenarios.D.trials[trialId], {
-          status,
-          ...details
-        });
-      }
-      // D is finished when every trial is terminal; all-n/a is n/a, anything else is a completed run.
-      const trials = Object.values(this.state.scenarios.D.trials);
-      const allDone = trials.every(t => TERMINAL.includes(t.status));
-      if (allDone) {
-        this.state.scenarios.D.status = trials.every(t => t.status === 'na') ? 'na' : 'pass';
-      }
-      this.updateEvidence();
-      this.persist();
-    }
-
     runState() {
-      return computeRunState(Object.keys(this.state.scenarios).map((id) => {
-        const s = this.state.scenarios[id];
-        return { id, status: s.status, trials: id === 'D' ? Object.values(s.trials) : undefined };
-      }));
+      return computeRunState(Object.keys(this.state.scenarios).map((id) => ({ id, status: this.state.scenarios[id].status })));
     }
 
-    // H: scenario status follows the trials. pass = H1a, H1b, H2, H3 all terminal (H2 may be skipped with a reason).
-    // `stays` is a verdict, never a failure. A scenario skipped with a reason (n/a) is left alone until a trial is recorded.
-    syncH() {
-      const trials = this.state.overlayFollow.trials;
-      const h = this.state.scenarios.H;
-      if (!H_IDS.some((id) => trials[id].verdict)) {
-        if (h.status === 'running' || h.status === 'pass') h.status = 'idle';
-        return;
-      }
-      h.status = H_IDS.every((id) => isHTrialTerminal(trials[id])) ? 'pass' : 'running';
+    // P: scenario status follows the trials. pass = P1–P5 terminal (all n/a → na); running once any trial has data.
+    syncP() {
+      const trials = this.state.pen.trials;
+      const p = this.state.scenarios.P;
+      if (P_REQUIRED.every((id) => isPTrialTerminal(id, trials[id]))) p.status = P_REQUIRED.every((id) => trials[id].na) ? 'na' : 'pass';
+      else p.status = P_IDS.some((id) => isPTrialTouched(trials[id])) ? 'running' : 'idle';
     }
 
-    // Re-running a trial replaces it (last verdict wins). Extra keys (counts, variant) are kept as given.
-    setHTrial(id, trial) {
+    // Re-running a trial replaces it (last save wins). An imported P7 file stays unless the new record brings one.
+    setPenTrial(id, trial) {
+      if (!P_QUESTIONS[id]) throw new Error('unknown P trial ' + id);
       const t = trial || {};
-      const check = validateTrialVerdict(id, t.verdict, { overlayOn: t.overlayOn, notes: t.notes });
-      if (!check.ok) throw new Error(`H trial ${id}: ${check.error}`);
-      const prev = this.state.overlayFollow.trials[id] || {};
-      const next = Object.assign(emptyHTrial(), prev.variant ? { variant: prev.variant } : {}, t);
-      next.overlayOn = t.overlayOn === true;
-      this.state.overlayFollow.trials[id] = next;
-      this.syncH();
+      if (t.na === true && !hasReason(t.notes)) throw new Error(`P trial ${id}: na-needs-reason`);
+      for (const [q, v] of Object.entries(t.answers || {})) {
+        if (!P_QUESTIONS[id].includes(q)) throw new Error(`P trial ${id}: unknown question ${q}`);
+        const ok = P_TEXT_QUESTIONS.includes(q) ? typeof v === 'string' : v === null || ANSWERS.includes(v);
+        if (!ok) throw new Error(`P trial ${id}: bad answer for ${q}`);
+      }
+      const prev = this.state.pen.trials[id] || emptyPTrial(id);
+      const next = Object.assign(emptyPTrial(id), t);
+      if (id === 'P7' && !isValidImport(t.file) && isValidImport(prev.file)) next.file = prev.file;
+      this.state.pen.trials[id] = next;
+      this.syncP();
+      this.updateEvidence();
       this.persist();
       return next;
     }
 
-    // optional cross-check on any ordinary long site (spec: a variant of H1a, never required)
-    setHVariant(site, verdict) {
-      const t = this.state.overlayFollow.trials.H1a;
-      if (!site && !verdict) delete t.variant;
-      else t.variant = { site: String(site || ''), verdict: verdict || null };
+    // P7: the import is kept as soon as it is read, before the trial is saved. Metadata only (describeOverlayImport).
+    setPenFile(meta) {
+      if (!isValidImport(meta)) throw new Error('P7 import: metadata expected');
+      const keep = ['mime', 'byteSize', 'width', 'height', 'hasAlpha', 'lastModified', 'screenPx'];
+      const file = {};
+      for (const k of keep) file[k] = meta[k] === undefined ? null : meta[k];
+      this.state.pen.trials.P7.file = file;
+      this.persist();
+      return file;
+    }
+
+    // Re-running a trial replaces it (last verdict wins). Extra keys (view) are kept as given.
+    setHTrial(id, trial) {
+      const t = trial || {};
+      const check = validateTrialVerdict(id, t.verdict, { overlayOn: t.overlayOn, notes: t.notes });
+      if (!check.ok) throw new Error(`H trial ${id}: ${check.error}`);
+      const next = Object.assign(emptyHTrial(), t);
+      next.overlayOn = t.overlayOn === true;
+      this.state.overlayFollow.trials[id] = next;
+      this.updateEvidence();
+      this.persist();
+      return next;
+    }
+
+    setH5g(answer, note) {
+      if (!ANSWERS.includes(answer)) throw new Error('H5g answer must be yes, no or unknown');
+      this.state.overlayFollow.h5g = { answer, note: String(note == null ? '' : note) };
+      this.updateEvidence();
       this.persist();
     }
 
-    addOverlayTap(t) {
-      this.state.overlayFollow.taps.push(Number(t));
+    setH5gNote(note) {
+      this.state.overlayFollow.h5g.note = String(note == null ? '' : note);
       this.persist();
     }
 
-    setH4(text) {
-      this.state.overlayFollow.h4 = String(text == null ? '' : text);
-      this.persist();
-    }
-
-    // H5e = no makes H5f not applicable: unknown plus an automatic note. Changing H5e away from no releases H5f again.
-    setH5(id, answer, note) {
-      const h5 = this.state.overlayFollow.h5;
-      if (!H5_IDS.includes(id)) throw new Error('unknown H5 row ' + id);
-      if (!H5_ANSWERS.includes(answer)) throw new Error('H5 answer must be yes, no or unknown');
-      h5[id] = { answer, note: String(note == null ? '' : note) };
-      if (id === 'H5e') {
-        if (answer === 'no') h5.H5f = { answer: 'unknown', note: H5_AUTO_NOTE };
-        else if (h5.H5f && h5.H5f.note === H5_AUTO_NOTE) h5.H5f = { answer: null, note: '' };
-      }
-      this.persist();
-    }
-
-    setH5Note(id, note) {
-      const h5 = this.state.overlayFollow.h5;
-      if (!H5_IDS.includes(id)) throw new Error('unknown H5 row ' + id);
-      h5[id].note = String(note == null ? '' : note);
+    // H6: pass with received files (metadata only), or n/a with a reason.
+    setH6(patch) {
+      const h6 = this.state.overlayFollow.h6;
+      const p = patch || {};
+      if (p.status === 'na' && !hasReason(p.notes)) throw new Error('H6: na-needs-reason');
+      if (Array.isArray(p.files)) h6.files = p.files.slice();
+      if (typeof p.status === 'string') h6.status = p.status;
+      if (typeof p.notes === 'string') h6.notes = p.notes;
+      this.updateEvidence();
       this.persist();
     }
 
@@ -1017,118 +1254,96 @@
     persist() {
       if (!this.storage) return;
       try {
-        this.storage.setItem('smart-board-probe:last', JSON.stringify(this.state));
+        this.storage.setItem(STORAGE_KEY, JSON.stringify(this.state));
       } catch (err) {
         // Storage quota or restricted environment
       }
     }
 
+    // Only this schema is restored. An older schema (v1 0.1.x) is left untouched for "Export old visit" (AC8).
     restore() {
       if (!this.storage) return false;
       try {
-        const raw = this.storage.getItem('smart-board-probe:last');
-        if (!raw) return false;
-        const loaded = JSON.parse(raw);
-        if (loaded && loaded.version === '0.1.0') {
-          this.state = ensureShape(loaded);
-          return true;
-        }
+        const raw = this.storage.getItem(STORAGE_KEY);
+        if (!raw || inspectSavedRun(raw).kind !== 'current') return false;
+        this.state = ensureShape(JSON.parse(raw));
+        return true;
       } catch (err) {
-        // Invalid json
+        return false;
       }
-      return false;
     }
 
     clearSaved() {
       if (this.storage) {
         try {
-          this.storage.removeItem('smart-board-probe:last');
+          this.storage.removeItem(STORAGE_KEY);
         } catch (_) {}
       }
     }
 
-    // AC1/AC6 export: startedAt, finishedAt, fingerprint, hostClassification, evidence.complete and
-    // scenarios[] where each entry is { id, status, notes, raw } (D also carries trials[]).
+    // v2 export: host, operator, evidence, scenarios (A, G, P), pen, overlayFollow (H3, H3b, H5g, H6), delivery, log.
     exportPayload() {
       const now = new Date();
       const started = new Date(this.state.startedAt);
       const durationSeconds = Math.max(0, Math.floor((now.getTime() - started.getTime()) / 1000));
 
       this.updateEvidence();
-      const snapshot = JSON.parse(JSON.stringify(this.state));
-      const outStatus = (s) => (s === 'na' ? 'n/a' : s);
-
-      const scenarios = Object.keys(snapshot.scenarios).map((id) => {
-        const sc = snapshot.scenarios[id];
-        const entry = { id, status: outStatus(sc.status), notes: sc.notes || '', raw: sc.payload === undefined ? null : sc.payload };
-        if (id === 'D') {
-          entry.trials = Object.keys(sc.trials).map((tid) => {
-            const tr = sc.trials[tid];
-            return { id: tid, ...tr, status: outStatus(tr.status) };
-          });
-        }
-        return entry;
+      const s = JSON.parse(JSON.stringify(this.state));
+      const outStatus = (st) => (st === 'na' ? 'n/a' : st);
+      const scenarios = Object.keys(s.scenarios).map((id) => {
+        const sc = s.scenarios[id];
+        return { id, status: outStatus(sc.status), notes: sc.notes || '', raw: sc.payload === undefined ? null : sc.payload };
       });
-
-      const { scenarios: _drop, ...rest } = snapshot;
-      const of = snapshot.overlayFollow;
-      const allTimelines = H_IDS.reduce((acc, id) => acc.concat(Array.isArray(of.trials[id] && of.trials[id].timeline) ? of.trials[id].timeline : []), []);
       return {
-        ...rest,
+        version: s.version,
+        runId: s.runId,
+        startedAt: s.startedAt,
         exportedAt: now.toISOString(),
         finishedAt: now.toISOString(),
         durationSeconds,
-        hostClassification: snapshot.host.classification,
-        fingerprint: { ...snapshot.host, operator: snapshot.operator },
+        activeSeconds: s.activeSeconds,
+        host: s.host,
+        operator: s.operator,
+        evidence: s.evidence,
         scenarios,
-        overlayFollow: {
-          mechanism: computeOverlayMechanism(of.trials),
-          signals: computeOverlaySignals(of.taps, allTimelines),
-          complete: isHComplete(snapshot),
-          trials: of.trials,
-          h4: of.h4,
-          h5: of.h5,
-          taps: of.taps
-        },
-        delivery: snapshot.delivery
+        pen: s.pen,
+        overlayFollow: s.overlayFollow,
+        delivery: s.delivery,
+        log: s.log
       };
     }
   }
 
-  // Pointer event taxonomy normalizer
-  function normalizePointerEvent(evt) {
-    const touch = evt.touches && evt.touches[0] ? evt.touches[0] : (evt.changedTouches && evt.changedTouches[0]) || null;
-    return {
-      type: evt.type,
-      pointerType: evt.pointerType || (touch ? 'touch' : 'mouse'),
-      pointerId: evt.pointerId ?? (touch ? touch.identifier : 0),
-      isPrimary: Boolean(evt.isPrimary),
-      pressure: typeof evt.pressure === 'number' ? evt.pressure : 0,
-      tiltX: evt.tiltX || 0,
-      tiltY: evt.tiltY || 0,
-      width: evt.width || 1,
-      height: evt.height || 1,
-      buttons: evt.buttons || 0,
-      clientX: evt.clientX || (touch ? touch.clientX : 0),
-      clientY: evt.clientY || (touch ? touch.clientY : 0),
-      timestamp: evt.timeStamp || Date.now()
-    };
-  }
-
   return {
     BILINGUAL,
+    SCHEMA_VERSION,
+    STORAGE_KEY,
     classifyHost,
+    isGxModel,
     computeEvidenceComplete,
+    optionalStatus,
     ProbeStore,
-    normalizePointerEvent,
+    inspectSavedRun,
+    oldVisitFile,
+    // P
+    P_IDS,
+    P_REQUIRED,
+    P_OPTIONAL,
+    P_QUESTIONS,
+    ANSWERS,
+    isPTrialTerminal,
+    isPTrialTouched,
+    computePenStats,
+    createPenRecorder,
+    finalizePenTrial,
+    penReadout,
+    describeOverlayImport,
     // H
     H_IDS,
-    H5_IDS,
     H_VERDICTS,
     SURFACE_FOR_TRIAL,
     isHTrialTerminal,
-    isHComplete,
-    computeOverlayMechanism,
+    hStatus,
     validateTrialVerdict,
     createTrialRecorder,
     finalizeTrial,

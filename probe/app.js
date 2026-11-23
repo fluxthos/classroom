@@ -1,30 +1,27 @@
-// probe/app.js — UI controller for smart-board-probe (P0 shell … P6 gate, scenarios A–G + iframe / file://).
+// probe/app.js — UI controller for smart-board-probe v2 (P0 shell … P6 gate; scenarios A, P, H, G, G2 send).
 // Markup uses the Classroom design system (ds-*) and Lucide icons (ic ic-*); colours come from tokens only.
+// The page never draws ink: the P pad and the H surfaces only record. Any mark on screen is Overlay's.
 (function () {
   'use strict';
 
   const Core = window.ProbeCore;
-  const { BILINGUAL, classifyHost, ProbeStore, normalizePointerEvent } = Core;
+  const { BILINGUAL, classifyHost, ProbeStore } = Core;
 
-  const WDK_URL = 'https://api.smarttech.com/lib/smartboard-1.3.11-min.js';
   const LS_PREV = 'smart-board-probe:prev';
-  const REQUIRED = ['A', 'B', 'C', 'D', 'E'];
   const TERMINAL = ['pass', 'fail', 'na'];
   const POINTER_EVENTS = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'];
-  const TOUCH_EVENTS = ['touchstart', 'touchmove', 'touchend'];
-  const MOUSE_EVENTS = ['mousedown', 'mouseup'];
-  const ALL_EVENTS = POINTER_EVENTS.concat(TOUCH_EVENTS, MOUSE_EVENTS);
+  // evidence.complete inputs, in the order the list shows them
+  const REQ_CODES = ['operator:gxModel', 'scenario:A'].concat(Core.P_REQUIRED.map((id) => 'trial:' + id));
 
-  const store = new ProbeStore(null); // storage is attached once the restore banner is resolved (AC7)
+  const store = new ProbeStore(null); // storage is attached once the restore banner is resolved
   let ls = null;
   try { ls = window.localStorage; } catch (_) { ls = null; }
   let settings = Core.createSettings(ls); // device settings (recipient, relay URL, visit code): own key, outlive Reset (AC28)
 
   let activeId = 'A';
-  let pendingRestore = null; // { raw, state } | { raw, error: true }
+  let pendingRestore = null; // { raw, state } | { raw, old: { version, startedAt } } | { raw, error: true }
   let paneCleanup = null;
   let rawLog = false;
-  let beepMuted = false;
   let modalState = null;
 
   const el = {
@@ -35,7 +32,6 @@
     pane: document.getElementById('work-pane'),
     log: document.getElementById('live-log'),
     modal: document.getElementById('modal-root'),
-    dvh: document.getElementById('dvh-probe'),
     export: document.getElementById('btn-export'),
     reset: document.getElementById('btn-reset'),
     send: document.getElementById('btn-send'),
@@ -47,14 +43,17 @@
 
   /* ------------------------------------------------------------------ helpers */
 
-  const acts = Object.create(null); // data-act (click) / data-chg (change|input) handlers, set per pane
+  const acts = Object.create(null); // data-act (click) / data-chg (change|input) handlers
   const sc = (id) => store.state.scenarios[id];
+  const penTrial = (id) => store.state.pen.trials[id];
+  const hTrial = (id) => store.state.overlayFollow.trials[id];
   const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const errStr = (e) => (e && e.name ? `${e.name}: ${e.message}` : String(e));
   const tok = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   const isTerminalStatus = (s) => TERMINAL.includes(s);
   const meta = (id) => BILINGUAL.scenarios.find((m) => m.id === id);
+  const statusOf = (id) => (id === 'H' ? Core.hStatus(store.state) : sc(id).status);
+  const clipText = (s, n) => { const t = String(s == null ? '' : s); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
 
   // bilingual stack: ES first, EN second (arguments are trusted static markup)
   const bi = (es, en, cls) => `<span class="ds-bi${cls ? ' ' + cls : ''}"><span class="ds-bi__es" lang="es">${es}</span><span class="ds-bi__en" lang="en">${en}</span></span>`;
@@ -62,6 +61,9 @@
   const ic = (name, size) => `<span class="ic ic-${name} ic--${size || 'md'}" aria-hidden="true"></span>`;
   const L = (es, en) => `${es} / ${en}`;
   const pad2 = (n) => String(n).padStart(2, '0');
+  const hhmm = (iso) => { const d = new Date(iso); return isNaN(d) ? '--:--' : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+  const fmtSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+  const sumCounts = (o) => Object.values(o || {}).reduce((a, v) => a + (typeof v === 'number' ? v : sumCounts(v)), 0);
 
   function say(es, en, level) {
     store.log(L(es, en), level || 'info');
@@ -70,14 +72,6 @@
 
   function safeJson(v, indent) {
     try { return JSON.stringify(v, null, indent); } catch (e) { return String(v); }
-  }
-
-  function preview(v) {
-    if (v === undefined) return 'undefined';
-    if (v === null) return 'null';
-    if (typeof v === 'function') return 'function';
-    if (typeof v === 'object') { const s = safeJson(v); return s && s.length > 300 ? s.slice(0, 300) + '…' : s; }
-    return String(v);
   }
 
   function withTimeout(promise, ms) {
@@ -107,6 +101,20 @@
       return false;
     }
   }
+
+  function downloadFile(name, type, content) {
+    const blob = new Blob([content], { type });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
+  function setText(id, text) { const n = document.getElementById(id); if (n) n.textContent = text; }
 
   /* ------------------------------------------------------------------ markup builders */
 
@@ -147,25 +155,25 @@
     return `<dl class="probe-kv">${rows.map((r) => `<dt><span lang="es">${r[0]}</span>${r[1] === r[0] ? '' : `<span class="en" lang="en">${r[1]}</span>`}</dt><dd>${r[2]}</dd>`).join('')}</dl>`;
   }
 
-  function dump(value, large) {
-    return `<pre class="probe-dump${large ? ' probe-dump--lg' : ''}" tabindex="0">${esc(typeof value === 'string' ? value : safeJson(value, 2))}</pre>`;
+  function dump(value) {
+    return `<pre class="probe-dump" tabindex="0">${esc(typeof value === 'string' ? value : safeJson(value, 2))}</pre>`;
   }
 
   function notice(es, en, icon) {
     return `<div class="ds-banner" role="status">${ic(icon || 'info', 'lg')}<div class="ds-banner__text"><span lang="es">${es}</span><span class="ds-banner__en" lang="en">${en}</span></div></div>`;
   }
 
-  /* ------------------------------------------------------------------ persistence / restore (AC7) */
+  /* ------------------------------------------------------------------ persistence / restore (AC8: an older schema is exported, never restored) */
 
   function hasProgress(state) {
     if (!state || !state.scenarios) return false;
     const any = Object.values(state.scenarios).some((s) => s && s.status && s.status !== 'idle');
-    const trials = state.scenarios.D && state.scenarios.D.trials ? Object.values(state.scenarios.D.trials).some((t) => t.status !== 'idle') : false;
-    const o = state.operator || {};
+    const pen = state.pen && state.pen.trials ? Object.values(state.pen.trials).some(Core.isPTrialTouched) : false;
     const of = state.overlayFollow;
-    const answered = of ? Boolean(of.h4) || Object.values(of.h5 || {}).some((r) => r && r.answer) : false;
+    const h = of ? Object.values(of.trials || {}).some((t) => t && t.verdict) || Boolean(of.h5g && of.h5g.answer) || Boolean(of.h6 && of.h6.status !== 'idle') : false;
     const sent = Array.isArray(state.delivery) && state.delivery.length > 0;
-    return any || trials || answered || sent || Boolean(o.gxModel || o.browsers);
+    const o = state.operator || {};
+    return any || pen || h || sent || Boolean(o.gxModel || o.browsers);
   }
 
   function parseSaved(raw) {
@@ -173,26 +181,30 @@
     return tmp.restore() ? tmp.state : null;
   }
 
+  function stashPrev(raw) { try { ls.setItem(LS_PREV, raw); } catch (_) { /* quota */ } }
+
+  // What a stored text offers: restore (this schema), export-or-discard (older schema), or an error line.
+  // A fresh `last` is only offered with progress; a stashed `prev` is always offered.
+  function offerFor(raw, needProgress) {
+    const info = Core.inspectSavedRun(raw);
+    if (info.kind === 'old') return { raw, old: info };
+    if (info.kind === 'invalid') return { raw, error: true };
+    const state = parseSaved(raw);
+    if (!state) return { raw, error: true };
+    return !needProgress || hasProgress(state) ? { raw, state } : null;
+  }
+
   function checkForSavedRun() {
     if (!ls) return;
     let raw = null;
     let prev = null;
-    try { raw = ls.getItem('smart-board-probe:last'); prev = ls.getItem(LS_PREV); } catch (_) { return; }
+    try { raw = ls.getItem(Core.STORAGE_KEY); prev = ls.getItem(LS_PREV); } catch (_) { return; }
     // Move a worthwhile last run aside before the new visit overwrites it; the banner offers it back.
     if (raw) {
-      const state = parseSaved(raw);
-      if (state && hasProgress(state)) {
-        try { ls.setItem(LS_PREV, raw); } catch (_) { /* quota */ }
-        pendingRestore = { raw, state };
-      } else if (!state) {
-        try { ls.setItem(LS_PREV, raw); } catch (_) { /* quota */ }
-        pendingRestore = { raw, error: true };
-      }
+      pendingRestore = offerFor(raw, true);
+      if (pendingRestore) stashPrev(raw);
     }
-    if (!pendingRestore && prev) {
-      const state = parseSaved(prev);
-      pendingRestore = state ? { raw: prev, state } : { raw: prev, error: true };
-    }
+    if (!pendingRestore && prev) pendingRestore = offerFor(prev, false);
   }
 
   function renderBanner() {
@@ -202,17 +214,21 @@
       el.banner.innerHTML = `<div class="ds-banner ds-banner--error" role="alert">${ic('circle-alert', 'lg')}<div class="ds-banner__text"><span lang="es">No se pudo restaurar la visita guardada.</span><span class="ds-banner__en" lang="en">The saved visit could not be restored.</span></div><div class="probe-banner-actions">${btn('restore-discard', 'Descartar', 'Discard', { variant: 'secondary' })}</div></div>`;
       return;
     }
+    if (pendingRestore.old) {
+      const o = pendingRestore.old;
+      const tag = `v${esc(o.version || '?')}${o.startedAt ? ' · ' + hhmm(o.startedAt) : ''}`;
+      el.banner.innerHTML = `<div class="ds-banner" role="status">${ic('info', 'lg')}<div class="ds-banner__text"><span lang="es">${BILINGUAL.oldVisitTitle.es} (${tag})</span><span class="ds-banner__en" lang="en">${BILINGUAL.oldVisitTitle.en} (${tag})</span></div><div class="probe-banner-actions">${btn('old-export', BILINGUAL.oldVisitExport.es, BILINGUAL.oldVisitExport.en, { variant: 'secondary', icon: 'download' })}${btn('restore-discard', BILINGUAL.dismissAction.es, BILINGUAL.dismissAction.en, { variant: 'secondary' })}</div></div>`;
+      return;
+    }
     const s = pendingRestore.state;
-    const when = new Date(s.startedAt);
-    const stamped = isNaN(when) ? '' : `${pad2(when.getHours())}:${pad2(when.getMinutes())}`;
     const done = Object.keys(s.scenarios).filter((k) => isTerminalStatus(s.scenarios[k].status)).join(' ');
-    el.banner.innerHTML = `<div class="ds-banner" role="status">${ic('info', 'lg')}<div class="ds-banner__text"><span lang="es">${BILINGUAL.restoreTitle.es} Inicio ${stamped}${done ? ' · terminados: ' + esc(done) : ''}</span><span class="ds-banner__en" lang="en">${BILINGUAL.restoreTitle.en} Started ${stamped}${done ? ' · finished: ' + esc(done) : ''}</span></div><div class="probe-banner-actions">${btn('restore-yes', 'Restaurar', 'Restore', { variant: 'secondary' })}${btn('restore-discard', 'Descartar', 'Discard', { variant: 'secondary' })}</div></div>`;
+    el.banner.innerHTML = `<div class="ds-banner" role="status">${ic('info', 'lg')}<div class="ds-banner__text"><span lang="es">${BILINGUAL.restoreTitle.es} Inicio ${hhmm(s.startedAt)}${done ? ' · terminados: ' + esc(done) : ''}</span><span class="ds-banner__en" lang="en">${BILINGUAL.restoreTitle.en} Started ${hhmm(s.startedAt)}${done ? ' · finished: ' + esc(done) : ''}</span></div><div class="probe-banner-actions">${btn('restore-yes', BILINGUAL.restoreAction.es, BILINGUAL.restoreAction.en, { variant: 'secondary' })}${btn('restore-discard', BILINGUAL.dismissAction.es, BILINGUAL.dismissAction.en, { variant: 'secondary' })}</div></div>`;
   }
 
   function clearPrev() { if (ls) { try { ls.removeItem(LS_PREV); } catch (_) { /* ignore */ } } }
 
   acts['restore-yes'] = () => {
-    if (!pendingRestore || pendingRestore.error) return;
+    if (!pendingRestore || !pendingRestore.state) return;
     stopAllActivity();
     store.state = pendingRestore.state;
     pendingRestore = null;
@@ -225,10 +241,22 @@
     refresh();
     selectScenario(activeId);
   };
+  // The stored text goes out unchanged: no parse, no re-serialisation.
+  acts['old-export'] = () => {
+    if (!pendingRestore || !pendingRestore.old) return;
+    const f = Core.oldVisitFile(pendingRestore.raw, pendingRestore.old);
+    try {
+      downloadFile(f.name, f.type, f.content);
+      say(`Visita antigua exportada: ${f.name}`, `Old visit exported: ${f.name}`);
+    } catch (e) {
+      say('No se pudo descargar la visita antigua', 'The old visit could not be downloaded', 'error');
+    }
+  };
   acts['restore-discard'] = () => {
+    const old = pendingRestore && pendingRestore.old;
     pendingRestore = null;
     clearPrev();
-    say('Visita anterior descartada', 'Previous visit discarded');
+    say(old ? 'Visita antigua descartada' : 'Visita anterior descartada', old ? 'Old visit discarded' : 'Previous visit discarded');
     renderBanner();
   };
 
@@ -258,27 +286,20 @@
     return result;
   }
 
-  async function probeRelatedApps() {
-    if (typeof navigator.getInstalledRelatedApps !== 'function') {
-      return { invoked: false, available: false, reason: window.isSecureContext ? 'API not exposed by this browser' : 'not a secure context' };
+  const displayModeNow = () => {
+    for (const q of ['fullscreen', 'standalone', 'minimal-ui', 'browser']) {
+      try { if (window.matchMedia('(display-mode: ' + q + ')').matches) return q; } catch (_) { /* old engine */ }
     }
-    try {
-      const apps = await withTimeout(navigator.getInstalledRelatedApps(), 4000);
-      return { invoked: true, result: apps.map((a) => ({ platform: a.platform, id: a.id, url: a.url, version: a.version })) };
-    } catch (e) {
-      return { invoked: true, error: errStr(e) };
-    }
-  }
+    return 'unknown';
+  };
 
-  async function fingerprintFor(win) {
-    const w = win || window;
-    const n = w.navigator;
-    const vv = w.visualViewport;
-    const href = w.location.href;
-    const proto = w.location.protocol;
+  async function fingerprint() {
+    const n = navigator;
+    const vv = window.visualViewport;
+    const proto = window.location.protocol;
     let related;
     if (typeof n.getInstalledRelatedApps !== 'function') {
-      related = { invoked: false, available: false, reason: w.isSecureContext ? 'API not exposed by this browser' : 'not a secure context' };
+      related = { invoked: false, available: false, reason: window.isSecureContext ? 'API not exposed by this browser' : 'not a secure context' };
     } else {
       try {
         const apps = await withTimeout(n.getInstalledRelatedApps(), 4000);
@@ -295,18 +316,17 @@
       vendor: n.vendor || '',
       language: n.language,
       languages: Array.from(n.languages || []),
-      screen: { width: w.screen.width, height: w.screen.height },
-      viewport: { width: w.innerWidth, height: w.innerHeight, dpr: w.devicePixelRatio || 1 },
+      screen: { width: window.screen.width, height: window.screen.height },
+      viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1 },
       visualViewportScale: vv ? vv.scale : null,
       displayMode: { standalone: dm('standalone'), fullscreen: dm('fullscreen'), minimalUi: dm('minimal-ui'), browser: dm('browser') },
-      twa: (w.document.referrer || '').startsWith('android-app://'),
-      href,
+      twa: (document.referrer || '').startsWith('android-app://'),
+      href: window.location.href,
       protocol: proto,
-      servedAs: proto === 'file:' ? 'file' : proto === 'https:' ? 'https' : 'http',
-      isSecureContext: w.isSecureContext,
+      servedAs: proto === 'file:' ? 'file:' : proto === 'https:' ? 'https' : 'http',
+      isSecureContext: window.isSecureContext,
       uaIqMatch: /am30|smartemb/i.test(n.userAgent),
-      relatedApps: related,
-      topLevel: w.top === w.self
+      relatedApps: related
     };
   }
 
@@ -316,10 +336,8 @@
 
   /* ------------------------------------------------------------------ P0 shell */
 
-  function reqDone(id) {
-    const miss = store.state.evidence.missing;
-    return !miss.includes('scenario:' + id) && !(id === 'B' && miss.includes('scenario:B:sbPresent'));
-  }
+  const reqMissing = (code) => store.state.evidence.missing.includes(code);
+  const reqDoneCount = () => REQ_CODES.filter((c) => !reqMissing(c)).length;
 
   function renderHead() {
     store.updateEvidence();
@@ -330,7 +348,6 @@
     const conf = confidenceWord(h.confidence);
     const secs = store.state.activeSeconds || 0;
     const clock = `${pad2(Math.floor(secs / 60))}:${pad2(secs % 60)}`;
-    // Four chips only. The A–E, H and out counts live on the list (evidence bar, D / H / G cards), not up here.
     el.chips.innerHTML = [
       `<span class="ds-chip probe-chip probe-chip--info" aria-label="host">${ic('layout-grid', 'md')}${bi('host: ' + esc(h.classification), 'confianza ' + conf[0] + ' · confidence ' + conf[1])}</span>`,
       `<span class="ds-chip probe-chip ${secure ? 'probe-chip--ok' : 'probe-chip--warn'}">${ic(secure ? 'lock' : 'triangle-alert', 'md')}${bi(esc(served) + (secure ? ' · contexto seguro' : ' · sin contexto seguro'), esc(served) + (secure ? ' · secure context' : ' · not a secure context'))}</span>`,
@@ -354,12 +371,20 @@
 
   /* ------------------------------------------------------------------ P1 script rail */
 
+  const pDone = (ids) => ids.every((id) => Core.isPTrialTerminal(id, penTrial(id)));
+
   function stepDone(step) {
-    if (step.num === 1) return sc('A').status !== 'idle';
-    if (step.num === '1b') return store.state.delivery.length > 0 || ['B', 'C', 'D', 'E'].some((id) => sc(id).status !== 'idle');
-    if (step.num === 2) { const o = store.state.operator; return o.overlayAtStart !== 'unknown' && o.freezeAtStart !== 'unknown'; }
-    if (step.num === 9) return outCount() >= 2;
-    return step.targets.every((id) => isTerminalStatus(sc(id).status));
+    switch (String(step.num)) {
+      case '1': return isTerminalStatus(sc('A').status) && !reqMissing('operator:gxModel');
+      case '1b': return store.state.delivery.length > 0 || Core.P_IDS.some((id) => Core.isPTrialTouched(penTrial(id)));
+      case '2': return pDone(['P1', 'P2', 'P3']);
+      case '3': return pDone(['P4']);
+      case '4': return pDone(['P5']);
+      case '5': return pDone(Core.P_OPTIONAL);
+      case '6': return statusOf('H') === 'pass';
+      case '7': return outCount() >= 2;
+      default: return false;
+    }
   }
 
   // The guide is one tappable strip: the first step still to do (clamped; the full numbered script opens in a dialog).
@@ -401,16 +426,7 @@
 
   /* ------------------------------------------------------------------ P2 scenario list */
 
-  function trialsDone() {
-    return Object.values(sc('D').trials).filter((t) => isTerminalStatus(t.status) && (t.status !== 'na' || (t.notes || '').trim())).length;
-  }
-
-  function holeTrial(tid) {
-    const miss = store.state.evidence.missing;
-    return miss.includes('trial:' + tid) || miss.includes('trial:' + tid + ':overlayOn');
-  }
-
-  // List cards show status as an icon only once it is not idle (the full word is in the pane head); the per-card skip arrow is gone: Skip… is in the pane head.
+  // List cards show status as an icon only once it is not idle (the full word is in the pane head).
   function statusIcon(status) {
     const ui = STATUS_UI[status] || STATUS_UI.idle;
     const word = BILINGUAL.status[status] || BILINGUAL.status.idle;
@@ -419,33 +435,44 @@
     return `<span class="ds-badge probe-card__status${ui.tone ? ' ds-badge--' + ui.tone : ''} probe-status--${status}">${ic(ui.icon, 'md')}${said}</span>`;
   }
 
+  const pReqDone = () => Core.P_REQUIRED.filter((id) => Core.isPTrialTerminal(id, penTrial(id))).length;
+  const pOptDone = () => Core.P_OPTIONAL.filter((id) => Core.isPTrialTerminal(id, penTrial(id))).length;
+  const hOptDone = () => store.state.evidence.optional.done.filter((id) => id[0] === 'H').length;
+
+  // Card A carries the GX model: it is the only GX confirmation (spec v2 §Keep A).
+  function gxBadge() {
+    const model = store.state.operator.gxModel;
+    return reqMissing('operator:gxModel')
+      ? `<span class="ds-badge ds-badge--warning">${ic('triangle-alert', 'sm')}${biInline('Falta modelo GX', 'GX model missing')}</span>`
+      : `<span class="ds-badge ds-badge--success">${ic('circle-check', 'sm')}<span class="probe-mono">${esc(clipText(model.trim(), 28))}</span></span>`;
+  }
+
   function renderList() {
-    const done = REQUIRED.filter(reqDone).length;
-    const holes = ['D3', 'D4', 'D6'].map((tid) => {
-      const hole = holeTrial(tid);
+    const done = reqDoneCount();
+    const holes = Core.P_REQUIRED.map((tid) => {
+      const hole = reqMissing('trial:' + tid);
       return `<span class="ds-badge ${hole ? 'ds-badge--warning' : 'ds-badge--success'}">${ic(hole ? 'triangle-alert' : 'circle-check', 'sm')}${tid}<span class="probe-sr"> ${hole ? 'pendiente / pending' : 'completo / complete'}</span></span>`;
     }).join('');
     const card = (m) => {
-      const s = sc(m.id);
-      const hole = m.id === 'D' && ['D3', 'D4', 'D6'].some(holeTrial) && s.status !== 'idle';
-      const letter = m.optional ? '' : `<span class="probe-card__letter">${m.id}</span>`;
-      const extra = m.id === 'D' ? `<span class="ds-badge">${trialsDone()}/6</span>`
-        : m.id === 'H' ? `<span class="ds-badge ds-badge--info">${hDoneCount()}/3</span><span class="ds-badge ds-badge--warning">${ic('clock', 'sm')}Antes de F / Before F</span>`
-          : m.id === 'G' ? `<span class="ds-badge">${ic('upload', 'sm')}${biInline('salida', 'out')} ${outCount()}/2</span>` : '';
-      const warn = m.warnEs ? `<span class="ds-badge ds-badge--warning">${ic('triangle-alert', 'sm')}${m.warnEs} / ${m.warnEn}</span>` : '';
-      const metaRow = extra + warn;
+      const status = statusOf(m.id);
+      const hole = (m.id === 'P' && status !== 'idle' && Core.P_REQUIRED.some((tid) => reqMissing('trial:' + tid)))
+        || (m.id === 'A' && status !== 'idle' && reqMissing('operator:gxModel'));
+      const extra = m.id === 'A' ? gxBadge()
+        : m.id === 'P' ? `<span class="ds-badge">${pReqDone()}/5</span><span class="ds-badge ds-badge--info">${biInline('si hay tiempo', 'if time')} ${pOptDone()}/3</span>`
+          : m.id === 'H' ? `<span class="ds-badge ds-badge--info">${hOptDone()}/4</span>`
+            : m.id === 'G' ? `<span class="ds-badge">${ic('upload', 'sm')}${biInline('salida', 'out')} ${outCount()}/2</span>` : '';
       return `<li class="probe-card${hole ? ' probe-card--hole' : ''}" aria-current="${m.id === activeId}">
-        <button type="button" class="probe-card__main" data-act="select" data-id="${m.id}"${s.status === 'running' ? ' aria-busy="true"' : ''}>
-          <span class="probe-card__top">${letter}${bi(m.es, m.en)}${statusIcon(s.status)}</span>
-          ${metaRow ? `<span class="probe-card__meta">${metaRow}</span>` : ''}
+        <button type="button" class="probe-card__main" data-act="select" data-id="${m.id}"${status === 'running' ? ' aria-busy="true"' : ''}>
+          <span class="probe-card__top"><span class="probe-card__letter">${m.id}</span>${bi(m.es, m.en)}${statusIcon(status)}</span>
+          ${extra ? `<span class="probe-card__meta">${extra}</span>` : ''}
         </button>
       </li>`;
     };
     const main = BILINGUAL.scenarios.filter((m) => !m.optional && m.card !== false).map(card).join('');
     const optional = BILINGUAL.scenarios.filter((m) => m.optional && m.card !== false).map(card).join('');
     el.list.innerHTML = `<div class="ds-card ds-card--outline probe-summary">
-        <div class="ds-progress"><span class="t-caption">A–E</span><div class="ds-progress__track" role="progressbar" aria-valuemin="0" aria-valuemax="5" aria-valuenow="${done}" aria-label="Evidencia A–E / Evidence A–E"><div class="ds-progress__fill" data-pct="${done * 20}"></div></div><span>${done}/5</span></div>
-        <div class="probe-summary__row"><span class="t-caption">Overlay ON</span>${holes}</div>
+        <div class="ds-progress"><span class="t-caption">GX · A · P</span><div class="ds-progress__track" role="progressbar" aria-valuemin="0" aria-valuemax="${REQ_CODES.length}" aria-valuenow="${done}" aria-label="Evidencia: modelo GX, A, P1–P5 / Evidence: GX model, A, P1–P5"><div class="ds-progress__fill" data-pct="${Math.round((done / REQ_CODES.length) * 100)}"></div></div><span>${done}/${REQ_CODES.length}</span></div>
+        <div class="probe-summary__row"><span class="t-caption">P1–P5</span>${holes}</div>
       </div>
       <ul class="probe-cards" role="list">${main}</ul>
       <p class="probe-list__rule t-caption">${biInline('Si hay tiempo', 'If time')}</p>
@@ -461,7 +488,7 @@
     renderRail();
     renderList();
     const ps = el.pane.querySelector('.probe-pane__status');
-    if (ps) ps.innerHTML = statusBadge(sc(activeId).status);
+    if (ps) ps.innerHTML = statusBadge(statusOf(activeId));
   }
 
   /* ------------------------------------------------------------------ P4 live log */
@@ -538,11 +565,11 @@
       <div class="ds-dialog__body">${body}</div><div class="ds-dialog__foot">${foot}</div>`;
   }
 
-  // Skip sheet: a reason is required; without one the scenario stays idle (not terminal).
+  // Skip sheet: a reason is required; without one the scenario stays as it is (not terminal).
   function openSkip(id) {
     const m = meta(id);
     const body = `<p>${biInline(`Saltar ${m.id}: ${esc(m.es)}`, `Skip ${m.id}: ${esc(m.en)}`)}</p>
-      ${m.id === 'B' ? notice('No saltar B aunque parezca vacío.', 'Do not skip B even if it looks empty.', 'triangle-alert') : ''}
+      ${id === 'P' ? notice('Los ensayos P1–P5 sin terminar quedan n/a con este motivo.', 'P1–P5 trials not yet done become n/a with this reason.', 'triangle-alert') : ''}
       <label class="ds-field"><span class="ds-field__label"><span lang="es">¿Por qué se salta?</span><span class="en" lang="en">Why is it skipped?</span></span>
         <textarea class="ds-input" id="skip-reason" rows="3" placeholder="¿Por qué se salta? / Why is it skipped?"></textarea>
         <span class="ds-field__error" id="skip-error" hidden>${ic('circle-alert', 'sm')}<span>Escribe un motivo para saltar. / Write a reason to skip.</span></span></label>`;
@@ -555,7 +582,7 @@
     if (!reason) {
       document.getElementById('skip-error').hidden = false;
       document.getElementById('skip-reason').setAttribute('aria-invalid', 'true');
-      say(`Salto sin motivo: ${t.dataset.id} sigue pendiente`, `Skip without a reason: ${t.dataset.id} stays idle`, 'warn');
+      say(`Salto sin motivo: ${t.dataset.id} sigue pendiente`, `Skip without a reason: ${t.dataset.id} stays as it is`, 'warn');
       return;
     }
     applySkip(t.dataset.id, reason);
@@ -563,14 +590,11 @@
   };
 
   function applySkip(id, reason) {
-    if (id === 'C' && cap.active) finishCapture('skip');
-    if (id === 'D') {
-      const d = sc('D');
-      for (const tid of Object.keys(d.trials)) {
-        if (!isTerminalStatus(d.trials[tid].status)) store.setTrialResult(tid, 'na', { notes: reason });
+    if (id === 'P') {
+      for (const tid of Core.P_REQUIRED) {
+        if (!Core.isPTrialTerminal(tid, penTrial(tid))) store.setPenTrial(tid, Object.assign({}, penTrial(tid), { na: true, notes: reason }));
       }
-      d.notes = reason;
-      store.updateEvidence();
+      sc('P').notes = reason;
       store.persist();
     } else {
       store.setScenarioResult(id, 'na', null, reason);
@@ -580,39 +604,28 @@
     if (activeId === id) renderPane(true);
   }
 
-  // Collapses per-trial / per-scenario codes into a few readable lines.
+  // Collapses the evidence codes into a few readable lines.
   function missingList(codes) {
     const line = (es, en) => `<li>${biInline(esc(es), esc(en))}</li>`;
     const out = [];
-    const trials = codes.filter((c) => /^trial:D\d$/.test(c)).map((c) => c.slice(6));
-    const overlay = codes.filter((c) => /^trial:D\d:overlayOn$/.test(c)).map((c) => c.slice(6, 8));
-    const scs = codes.filter((c) => /^scenario:\w$/.test(c)).map((c) => c.slice(9));
-    if (codes.includes('host:gx-android')) out.push(line(...MISSING_TEXT('host:gx-android')));
-    if (scs.length) out.push(line(`Sin terminar (o n/a sin motivo): ${scs.join(', ')}`, `Not terminal (or n/a without a reason): ${scs.join(', ')}`));
-    if (codes.includes('scenario:B:sbPresent')) out.push(line(...MISSING_TEXT('scenario:B:sbPresent')));
-    if (trials.length) out.push(line(`Ensayos sin terminar: ${trials.join(', ')}`, `Trials not terminal: ${trials.join(', ')}`));
-    if (overlay.length) out.push(line(`Piden Overlay ON marcado: ${overlay.join(', ')}`, `Need Overlay ON ticked: ${overlay.join(', ')}`));
+    const trials = codes.filter((c) => /^trial:P\d$/.test(c)).map((c) => c.slice(6));
+    if (codes.includes('operator:gxModel')) out.push(line('Falta el modelo GX (tarjeta A, Ajustes → Acerca de)', 'GX model missing (card A, Settings → About)'));
+    if (codes.includes('scenario:A')) out.push(line('A sin terminar (o n/a sin motivo)', 'A not terminal (or n/a without a reason)'));
+    if (trials.length) out.push(line(`Ensayos sin respuesta (o n/a sin motivo): ${trials.join(', ')}`, `Trials without an answer (or n/a without a reason): ${trials.join(', ')}`));
     return out.join('');
   }
 
-  // P6 completeness gate (AC11)
-  const MISSING_TEXT = (code) => {
-    if (code === 'host:gx-android') return ['El host no es gx-android', 'Host is not gx-android'];
-    let m;
-    if ((m = /^scenario:(\w+):sbPresent$/.exec(code))) return ['B no registró sbPresent', 'B did not record sbPresent'];
-    if ((m = /^scenario:(\w+)$/.exec(code))) return [`Escenario ${m[1]} sin terminar (o n/a sin motivo)`, `Scenario ${m[1]} not terminal (or n/a without a reason)`];
-    if ((m = /^trial:(D\d):overlayOn$/.exec(code))) return [`${m[1]} pide Overlay ON marcado`, `${m[1]} needs Overlay ON ticked`];
-    if ((m = /^trial:(D\d)$/.exec(code))) return [`Ensayo ${m[1]} sin terminar`, `Trial ${m[1]} not terminal`];
-    return [code, code];
+  const optionalLine = () => {
+    const done = store.state.evidence.optional.done;
+    return biInline('Opcionales hechos', 'Optional done') + `: <span class="probe-mono">${done.length ? esc(done.join(', ')) : '—'}</span>`;
   };
 
+  // P6 completeness gate
   function openGate() {
     const ev = store.state.evidence;
-    const items = missingList(ev.missing);
-    const body = `<p>${biInline('evidence.complete: no — falta A–E terminal o D3/D4/D6; no es evidencia GX', 'evidence.complete: no — A–E not terminal or D3/D4/D6 missing; not GX evidence')}</p>
-      <p class="t-small">${biInline('Faltan', 'Missing')}:</p><ul class="probe-list-plain">${items}</ul>
-      <p class="t-small">${biInline('Este JSON no es evidencia GX. Skip-D + sbPresent:false no es un gate.', 'This JSON is not GX evidence. Skip-D + sbPresent:false is not a gate.')}</p>
-      <p class="t-caption">overlayFollow.complete: ${Core.isHComplete(store.state) ? 'yes' : 'no'}</p>`;
+    const body = `<p>${biInline('evidence.complete: no — falta el modelo GX, A o P1–P5; no es evidencia GX', 'evidence.complete: no — GX model, A or P1–P5 missing; not GX evidence')}</p>
+      <p class="t-small">${biInline('Faltan', 'Missing')}:</p><ul class="probe-list-plain">${missingList(ev.missing)}</ul>
+      <p class="t-caption">${optionalLine()}</p>`;
     const foot = `${btn('modal-close', 'Volver', 'Back', { variant: 'secondary' })}${btn('gate-export', 'Exportar de todos modos · evidence.complete: false', 'Export anyway · evidence.complete: false')}`;
     openModal(dialogShell('evidence.complete: no', 'evidence.complete: no', body, foot), { focus: '[data-act="modal-close"].ds-btn' });
   }
@@ -648,17 +661,8 @@
     const payload = store.exportPayload();
     const name = Core.exportFilename(new Date(payload.exportedAt), 'json');
     try {
-      const blob = new Blob([safeJson(payload, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = name;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      const g = sc('G');
-      const prior = g.payload || {};
+      downloadFile(name, 'application/json', safeJson(payload, 2));
+      const prior = sc('G').payload || {};
       store.setScenarioResult('G', 'pass', Object.assign({}, prior, { exports: (prior.exports || []).concat([{ at: payload.exportedAt, filename: name, evidenceComplete: payload.evidence.complete }]) }));
       say(`Exportado ${name} · evidence.complete: ${payload.evidence.complete}`, `Exported ${name} · evidence.complete: ${payload.evidence.complete}`);
     } catch (e) {
@@ -702,14 +706,13 @@
     }
   }
 
+  // A, P and G can be skipped with a reason; H items each carry their own n/a.
   function paneHead() {
     const m = meta(activeId);
-    const s = sc(activeId);
-    const lead = m.optional ? `<span class="probe-pane__letter">${ic(activeId === 'iframe' ? 'layout-grid' : 'file-text', 'xl')}</span>` : `<span class="probe-pane__letter">${m.id}</span>`;
-    const warn = m.warnEs ? `<span class="ds-badge ds-badge--warning">${ic('triangle-alert', 'sm')}${m.warnEs} / ${m.warnEn}</span>` : '';
-    const canSkip = !isTerminalStatus(s.status) || s.status === 'na';
-    return `<div class="probe-pane__head">${lead}<h2 class="probe-pane__title">${bi(m.es, m.en)}</h2><span class="probe-pane__status">${statusBadge(s.status)}</span>${warn}
-      <div class="probe-pane__tools">${btn('skip', 'Saltar…', 'Skip…', { variant: 'ghost', attrs: `data-id="${activeId}"`, disabled: !canSkip, icon: 'arrow-right' })}</div></div>`;
+    const status = statusOf(activeId);
+    const canSkip = activeId !== 'H' && (!isTerminalStatus(status) || status === 'na');
+    return `<div class="probe-pane__head"><span class="probe-pane__letter">${m.id}</span><h2 class="probe-pane__title">${bi(m.es, m.en)}</h2><span class="probe-pane__status">${statusBadge(status)}</span>
+      <div class="probe-pane__tools">${activeId === 'H' ? '' : btn('skip', 'Saltar…', 'Skip…', { variant: 'ghost', attrs: `data-id="${activeId}"`, disabled: !canSkip, icon: 'arrow-right' })}</div></div>`;
   }
 
   const PANES = {};
@@ -729,7 +732,7 @@
     if (paneCleanup) { const prev = paneCleanup; paneCleanup = null; (prev.soft || prev)(); }
     let html;
     try { html = pane.html(); } catch (err) {
-      html = notice('Este escenario guardado tiene un formato antiguo; los datos crudos siguen en el JSON.', 'This saved scenario has an older format; the raw data is still in the JSON.', 'triangle-alert') + dump(sc(activeId).payload || {});
+      html = notice('Este escenario guardado tiene un formato inesperado; los datos siguen en el JSON.', 'This saved scenario has an unexpected format; the data is still in the JSON.', 'triangle-alert') + dump(activeId === 'H' ? store.state.overlayFollow : (sc(activeId).payload || {}));
     }
     el.pane.innerHTML = paneHead() + html;
     el.pane.querySelectorAll('[data-pct]').forEach((n) => { n.style.width = n.dataset.pct + '%'; });
@@ -747,87 +750,12 @@
     if (!opts || opts.pane !== false) renderPane(true);
   }
 
-  /* ------------------------------------------------------------------ shared canvas ink */
+  /* ------------------------------------------------------------------ A: environment and the GX model */
 
-  function fitCanvas(canvas) {
-    const dpr = window.devicePixelRatio || 1;
-    const w = Math.max(1, Math.round(canvas.clientWidth));
-    const h = Math.max(1, Math.round(canvas.clientHeight));
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
-    const ctx = canvas.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    return { ctx, w, h, dpr };
-  }
-
-  function inkColor(pointerType) {
-    return tok(pointerType === 'pen' ? '--color-steel-blue' : pointerType === 'touch' ? '--color-orange' : '--color-ink');
-  }
-
-  function drawMarker(ctx, x, y, pointerType) {
-    ctx.fillStyle = inkColor(pointerType);
-    ctx.beginPath();
-    if (pointerType === 'pen') ctx.arc(x, y, 7, 0, Math.PI * 2);
-    else if (pointerType === 'touch') { ctx.moveTo(x, y - 8); ctx.lineTo(x + 8, y + 7); ctx.lineTo(x - 8, y + 7); ctx.closePath(); }
-    else ctx.rect(x - 6, y - 6, 12, 12);
-    ctx.fill();
-  }
-
-  // Bright local ink from pointer events (C and D). Handler gets every raw event; ink only while drawWhen() is true.
-  function makeInkSurface(surface, canvas, handler, drawWhen) {
-    let view = fitCanvas(canvas);
-    const down = new Map();
-    const ro = new ResizeObserver(() => { view = fitCanvas(canvas); });
-    ro.observe(canvas);
-    const onEvent = (e) => {
-      if (handler) handler(e);
-      if (!e.type.startsWith('pointer') || (drawWhen && !drawWhen())) return;
-      const rect = canvas.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
-      const pt = e.pointerType || 'mouse';
-      if (e.type === 'pointerdown') { down.set(e.pointerId, { x, y }); drawMarker(view.ctx, x, y, pt); }
-      else if (e.type === 'pointermove' && down.has(e.pointerId)) {
-        const last = down.get(e.pointerId);
-        view.ctx.strokeStyle = inkColor(pt);
-        view.ctx.lineWidth = Math.max(3, (e.pressure || 0.5) * 9);
-        view.ctx.lineCap = 'round';
-        view.ctx.beginPath();
-        view.ctx.moveTo(last.x, last.y);
-        view.ctx.lineTo(x, y);
-        view.ctx.stroke();
-        down.set(e.pointerId, { x, y });
-      } else if (e.type === 'pointerup' || e.type === 'pointercancel') down.delete(e.pointerId);
-    };
-    ALL_EVENTS.forEach((t) => surface.addEventListener(t, onEvent, { passive: true }));
-    return {
-      clear() { view.ctx.clearRect(0, 0, view.w, view.h); },
-      destroy() { ro.disconnect(); ALL_EVENTS.forEach((t) => surface.removeEventListener(t, onEvent)); }
-    };
-  }
-
-  let audioCtx = null;
-  function beep() {
-    if (beepMuted || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    try {
-      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.frequency.value = 880;
-      gain.gain.value = 0.05;
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      osc.start();
-      osc.stop(audioCtx.currentTime + 0.08);
-    } catch (_) { /* no audio */ }
-  }
-
-  /* ------------------------------------------------------------------ A: environment fingerprint */
-
-  function opChip(key, label) {
-    const v = store.state.operator[key];
-    const state = v === 'on' ? ['triangle-alert', 'ON', 'ds-chip--on'] : v === 'off' ? ['circle-check', 'OFF', 'ds-chip--off'] : ['info', '?', ''];
-    return `<button type="button" class="ds-chip ${state[2]}" data-act="op-cycle" data-key="${key}" aria-label="${label} ${state[1]}">${ic(state[0], 'md')}${label} ${state[1]}</button>`;
+  function gxStateHtml() {
+    return reqMissing('operator:gxModel')
+      ? `${ic('triangle-alert', 'sm')} ${biInline('Sin modelo GX la visita no es evidencia GX.', 'Without a GX model the visit is not GX evidence.')}`
+      : `${ic('circle-check', 'sm')} ${biInline('Modelo GX registrado: confirma el tablero.', 'GX model recorded: it confirms the board.')}`;
   }
 
   PANES.A = {
@@ -835,6 +763,7 @@
       const s = sc('A');
       const p = s.payload;
       const o = store.state.operator;
+      const gxMissing = reqMissing('operator:gxModel');
       let result = '';
       if (p) {
         const h = store.state.host;
@@ -857,871 +786,48 @@
             ['getInstalledRelatedApps()', 'getInstalledRelatedApps()', raText]
           ])}`;
       }
-      return `<p class="probe-lead"><span lang="es">Mide el navegador, no lo supone. Pega el modelo y anota el estado de Overlay y Freeze.</span><span class="en" lang="en">Measure the browser, do not assume. Paste the model and note the Overlay and Freeze state.</span></p>
-        <div class="probe-block">
-          <h3 class="probe-block__title">${biInline('Estado al empezar (paso 2)', 'State at the start (step 2)')}</h3>
-          <div class="probe-row">${opChip('overlayAtStart', 'Overlay')}${opChip('freezeAtStart', 'Freeze')}</div>
-          <p class="probe-note"><span lang="es">Toca para alternar ? → ON → OFF. Es lo que ves en el tablero; no hace falta apagarlos.</span><span class="en" lang="en">Tap to cycle ? → ON → OFF. It is what you see on the board; you do not need to turn them off.</span></p>
+      return `<p class="probe-lead"><span lang="es">Mide el navegador, no lo supone. El modelo GX es obligatorio: es lo único que confirma el tablero.</span><span class="en" lang="en">Measure the browser, do not assume. The GX model is required: it is the only thing that confirms the board.</span></p>
+        <div class="probe-block ${gxMissing ? 'probe-block--warn' : 'probe-block--tinted'}">
+          <h3 class="probe-block__title">${biInline('Modelo GX (obligatorio)', 'GX model (required)')}</h3>
           <div class="probe-grid2">
-            ${field(['Modelo GX', 'GX model'], 'Ajustes → Acerca de / Settings → About', `<input class="ds-input" type="text" data-chg="op-text" data-key="gxModel" value="${esc(o.gxModel)}" placeholder="SBID-GX…" autocomplete="off" autocapitalize="off" spellcheck="false">`)}
+            ${field(['Modelo GX · obligatorio', 'GX model · required'], 'Ajustes → Acerca de / Settings → About', `<input class="ds-input" type="text" data-chg="op-text" data-key="gxModel" value="${esc(o.gxModel)}" placeholder="SBID-GX…" required aria-required="true"${gxMissing ? ' aria-invalid="true"' : ''} aria-describedby="a-gx-state" autocomplete="off" autocapitalize="off" spellcheck="false">`)}
             ${field(['¿Chrome y/o app Navegador SMART?', 'Chrome and/or SMART Browser app?'], '', `<input class="ds-input" type="text" data-chg="op-text" data-key="browsers" value="${esc(o.browsers)}" autocomplete="off" spellcheck="false">`)}
           </div>
+          <p class="probe-note" id="a-gx-state" role="status">${gxStateHtml()}</p>
         </div>
         <div class="probe-row">${btn('a-run', p ? 'Ejecutar de nuevo' : 'Ejecutar A', p ? 'Run again' : 'Run A', { icon: 'play', disabled: s.status === 'running' })}</div>
         ${s.status === 'running' ? notice('Recogiendo datos; getInstalledRelatedApps puede tardar.', 'Collecting data; getInstalledRelatedApps may stall.', 'clock') : ''}
         ${result}`;
     }
   };
-  acts['op-cycle'] = (t) => {
-    const key = t.dataset.key;
-    const next = { unknown: 'on', on: 'off', off: 'unknown' };
-    store.state.operator[key] = next[store.state.operator[key]];
-    store.updateEvidence();
-    store.persist();
-    refresh();
-    renderPane(true);
-  };
   acts['op-text'] = (t) => {
-    store.state.operator[t.dataset.key] = t.value;
+    const key = t.dataset.key;
+    store.state.operator[key] = t.value;
     store.updateEvidence();
     store.persist();
+    if (key === 'gxModel') {
+      const missing = reqMissing('operator:gxModel');
+      if (missing) t.setAttribute('aria-invalid', 'true'); else t.removeAttribute('aria-invalid');
+      const n = document.getElementById('a-gx-state');
+      if (n) n.innerHTML = gxStateHtml();
+      const block = n && n.closest('.probe-block');
+      if (block) { block.classList.toggle('probe-block--warn', missing); block.classList.toggle('probe-block--tinted', !missing); }
+      renderList();
+      renderRail();
+    }
     renderHead();
   };
   acts['a-run'] = async () => {
     store.setScenarioResult('A', 'running');
     say('A: recogiendo huella de entorno…', 'A: collecting environment fingerprint…');
     afterChange();
-    const fp = await fingerprintFor(window);
+    const fp = await fingerprint();
     const iq = fp.relatedApps.result ? fp.relatedApps.result.some((a) => /com\.smarttech\.iq/i.test(a.id || '')) : false;
     const res = collectBasicFingerprint({ isIqAppDetected: iq });
     store.setScenarioResult('A', 'pass', fp);
     say(`A terminado: host ${res.classification} (${Math.round(res.confidence * 100)} %)`, `A finished: host ${res.classification} (${Math.round(res.confidence * 100)} %)`);
     afterChange({ pane: activeId === 'A' });
   };
-
-  /* ------------------------------------------------------------------ B: SMART WDK / window.SB */
-
-  const bLive = { busy: false, initBusy: false, initCancel: null, initMessage: '' };
-
-  function loadWdkScript(doc, timeoutMs) {
-    return new Promise((resolve) => {
-      const t0 = performance.now();
-      let done = false;
-      const old = doc.getElementById('wdk-script');
-      if (old) old.remove();
-      const s = doc.createElement('script');
-      s.id = 'wdk-script';
-      s.src = WDK_URL;
-      s.async = true;
-      const finish = (r) => { if (done) return; done = true; clearTimeout(tid); resolve({ scriptLoad: r, ms: Math.round(performance.now() - t0) }); };
-      s.onload = () => finish('loaded');
-      s.onerror = () => finish('error');
-      const tid = setTimeout(() => finish('timeout'), timeoutMs);
-      (doc.head || doc.documentElement).appendChild(s);
-    });
-  }
-
-  async function probeFetch(url) {
-    const ctrl = new AbortController();
-    const tid = setTimeout(() => ctrl.abort(), 3000);
-    try {
-      const r = await fetch(url, { mode: 'no-cors', signal: ctrl.signal });
-      return { kind: 'fetch', url, outcome: 'response', responseType: r.type, status: r.status };
-    } catch (e) {
-      return { kind: 'fetch', url, outcome: e.name === 'AbortError' ? 'timeout' : 'error', error: errStr(e) };
-    } finally { clearTimeout(tid); }
-  }
-
-  function probeWs(url) {
-    return new Promise((resolve) => {
-      let ws = null;
-      let done = false;
-      const end = (outcome, extra) => {
-        if (done) return;
-        done = true;
-        clearTimeout(tid);
-        try { if (ws) ws.close(); } catch (_) { /* ignore */ }
-        resolve(Object.assign({ kind: 'websocket', url, outcome }, extra || {}));
-      };
-      const tid = setTimeout(() => end('timeout'), 3000);
-      try { ws = new WebSocket(url); } catch (e) { end('threw', { error: errStr(e) }); return; }
-      ws.onopen = () => end('open');
-      ws.onerror = () => end('error');
-      ws.onclose = (ev) => end('closed', { code: ev.code });
-    });
-  }
-
-  function readSbProps(SB) {
-    const out = {};
-    for (const k of ['wantsTouches', 'disableInkFields', 'disableTouchPointers', 'disableBanners']) {
-      try { out[k] = { value: preview(SB[k]), type: typeof SB[k] }; } catch (e) { out[k] = { error: errStr(e) }; }
-    }
-    return out;
-  }
-
-  async function runB() {
-    bLive.busy = true;
-    store.setScenarioResult('B', 'running');
-    say('B: cargando script WDK y sondeando puertos…', 'B: loading WDK script and probing ports…');
-    afterChange();
-    const ports = Promise.all([
-      probeFetch('https://localhost:54743'), probeFetch('http://127.0.0.1:54743'),
-      probeWs('wss://localhost:54743'), probeWs('ws://127.0.0.1:54743')
-    ]);
-    const load = await loadWdkScript(document, 8000);
-    // AC3: wait up to 3 s after load before declaring SB absent
-    for (let i = 0; i < 12 && typeof window.SB === 'undefined'; i++) await sleep(250);
-    const present = typeof window.SB !== 'undefined';
-    const payload = {
-      sbPresent: present,
-      typeofSB: typeof window.SB,
-      scriptLoad: load.scriptLoad,
-      scriptLoadMs: load.ms,
-      keys: [],
-      props: {},
-      localhostProbe: await ports,
-      testedAt: new Date().toISOString()
-    };
-    if (present) {
-      try { payload.keys = Object.keys(window.SB); } catch (e) { payload.keysError = errStr(e); }
-      payload.props = readSbProps(window.SB);
-    }
-    const prior = sc('B').payload || {};
-    if (prior.initialize) payload.initialize = prior.initialize;
-    store.setScenarioResult('B', 'pass', payload);
-    bLive.busy = false;
-    say(`B terminado: sbPresent=${present}, scriptLoad=${load.scriptLoad}`, `B finished: sbPresent=${present}, scriptLoad=${load.scriptLoad}`, present ? 'info' : 'warn');
-    afterChange({ pane: activeId === 'B' });
-  }
-
-  async function runInit() {
-    const SB = window.SB;
-    bLive.initBusy = true;
-    bLive.initMessage = '';
-    renderPane(true);
-    const watchdog = new Promise((resolve) => {
-      const id = setTimeout(() => resolve({ outcome: 'hang' }), 5000);
-      bLive.initCancel = () => { clearTimeout(id); resolve({ outcome: 'cancelled' }); };
-    });
-    const call = new Promise((resolve) => {
-      try {
-        const r = SB.initializeSMARTBoard();
-        Promise.resolve(r).then((v) => resolve({ outcome: 'returned', value: preview(v) }), (e) => resolve({ outcome: 'rejected', error: errStr(e) }));
-      } catch (e) { resolve({ outcome: 'threw', error: errStr(e) }); }
-    });
-    const t0 = performance.now();
-    const r = await Promise.race([call, watchdog]);
-    r.ms = Math.round(performance.now() - t0);
-    bLive.initCancel = null;
-    bLive.initBusy = false;
-    const p = sc('B').payload || {};
-    p.initialize = r;
-    store.setScenarioResult('B', sc('B').status, p);
-    bLive.initMessage = r.outcome;
-    say(`initializeSMARTBoard(): ${r.outcome}`, `initializeSMARTBoard(): ${r.outcome}`, r.outcome === 'returned' ? 'info' : 'warn');
-    afterChange();
-  }
-
-  PANES.B = {
-    html() {
-      const s = sc('B');
-      const p = s.payload;
-      const attempted = Boolean(p);
-      const present = attempted && p.sbPresent;
-      const canInit = present && typeof window.SB !== 'undefined' && typeof window.SB.initializeSMARTBoard === 'function';
-      let body = '';
-      if (attempted) {
-        body += present
-          ? notice('window.SB existe en esta página.', 'window.SB exists on this page.', 'circle-check')
-          : notice('sbPresent: false — window.SB no existe 3 s después de la carga. Es un resultado válido.', 'sbPresent: false — window.SB is undefined 3 s after load. This is a valid result.', 'info');
-        body += kv([
-          ['Carga del script', 'scriptLoad', `<strong>${esc(p.scriptLoad)}</strong> (${p.scriptLoadMs} ms)`],
-          ['typeof SB', 'typeof SB', esc(p.typeofSB)],
-          ['sbPresent', 'sbPresent', `<strong>${p.sbPresent}</strong>`],
-          ['Claves de SB', 'SB keys', p.keys.length ? esc(p.keys.join(', ')) : '—']
-        ].concat(Object.keys(p.props || {}).map((k) => [esc(k), esc(k), p.props[k].error ? esc(p.props[k].error) : `${esc(p.props[k].value)} (${esc(p.props[k].type)})`])));
-        body += `<h3 class="probe-block__title">${biInline('Puertos locales 54743 (esperado: fallan en GX)', 'Local port 54743 (expected to fail on GX)')}</h3>
-          ${kv((p.localhostProbe || []).map((r) => [esc(r.kind), esc(r.url), `<strong>${esc(r.outcome)}</strong>${r.error ? ' · ' + esc(r.error) : ''}${r.status !== undefined ? ' · ' + esc(r.responseType) + ' ' + r.status : ''}${r.code !== undefined ? ' · code ' + r.code : ''}`]))}`;
-      }
-      const init = `<div class="probe-block ${bLive.initBusy ? 'probe-block--warn' : ''}">
-          <h3 class="probe-block__title">${biInline('SB.initializeSMARTBoard()', 'SB.initializeSMARTBoard()')}</h3>
-          <p class="probe-note"><span lang="es">Solo con este botón; puede quedarse colgado. Vigilante de 5 s.</span><span class="en" lang="en">Only behind this button; it may hang. 5 s watchdog.</span></p>
-          <div class="probe-row">${btn('b-init', 'Ejecutar initializeSMARTBoard()', 'Run initializeSMARTBoard()', { icon: 'play', disabled: !canInit || bLive.initBusy })}
-            ${bLive.initBusy ? btn('b-init-cancel', 'Cancelar espera', 'Cancel wait', { variant: 'secondary', icon: 'x' }) : ''}
-            ${!canInit ? `<span class="probe-note"><span lang="es">Disponible solo si window.SB y la función existen.</span><span class="en" lang="en">Available only if window.SB and the function exist.</span></span>` : ''}</div>
-          <p class="probe-note" aria-live="assertive">${bLive.initBusy ? `<strong lang="es">Esperando respuesta… hasta 5 s.</strong><span class="en" lang="en">Waiting for a response… up to 5 s.</span>` : (p && p.initialize ? `<strong>${esc(p.initialize.outcome)}</strong> ${esc(p.initialize.value || p.initialize.error || '')} (${p.initialize.ms} ms)` : '')}</p>
-        </div>`;
-      const ink = present ? `<div class="probe-block">
-          <h3 class="probe-block__title">${biInline('Probar disableInkFields = true', 'Try disableInkFields = true')}</h3>
-          <div class="probe-row">${btn('b-ink', 'Probar disableInkFields = true', 'Try disableInkFields = true', { variant: 'secondary' })}</div>
-          ${p.disableInkTrial ? `<p class="probe-note">${esc(p.disableInkTrial.readback || p.disableInkTrial.error || '')}</p>` : ''}
-          ${check('overlayStillOpens', Boolean(p.overlayStillOpens), false, 'Overlay aún se abre al coger el lápiz', 'Overlay still opens on pen pickup', 'data-chg="b-overlay"')}
-        </div>` : '';
-      return `<p class="probe-lead"><span lang="es">Carga el script de SMART, lee window.SB y sondea los puertos locales. Nunca se inicializa solo.</span><span class="en" lang="en">Load the SMART script, read window.SB and probe the local ports. It never initializes on its own.</span></p>
-        <div class="probe-row">${btn('b-run', attempted ? 'Cargar de nuevo' : 'Cargar script WDK', attempted ? 'Load again' : 'Load WDK script', { icon: 'download', disabled: s.status === 'running' })}</div>
-        ${s.status === 'running' ? notice('Cargando script y sondeando puertos (hasta unos 11 s). La página sigue activa.', 'Loading script and probing ports (up to ~11 s). The page stays live.', 'clock') : ''}
-        ${body}${attempted ? init : ''}${ink}`;
-    }
-  };
-  acts['b-run'] = () => { if (!bLive.busy) runB(); };
-  acts['b-init'] = () => { if (!bLive.initBusy) runInit(); };
-  acts['b-init-cancel'] = () => { if (bLive.initCancel) bLive.initCancel(); };
-  acts['b-ink'] = () => {
-    const p = sc('B').payload;
-    try {
-      window.SB.disableInkFields = true;
-      p.disableInkTrial = { set: true, readback: 'disableInkFields → ' + preview(window.SB.disableInkFields) };
-    } catch (e) { p.disableInkTrial = { set: false, error: errStr(e) }; }
-    store.setScenarioResult('B', sc('B').status, p);
-    say('B: probado disableInkFields = true', 'B: tried disableInkFields = true');
-    afterChange();
-  };
-  acts['b-overlay'] = (t) => {
-    const p = sc('B').payload;
-    p.overlayStillOpens = t.checked;
-    store.setScenarioResult('B', sc('B').status, p);
-    afterChange({ pane: false });
-  };
-
-  /* ------------------------------------------------------------------ C: pointer taxonomy */
-
-  const cap = { active: false, startedAt: 0, timerId: 0, tickId: 0, sample: [], total: 0, byType: {}, byPointerType: {}, last: '', pointers: new Set(), maxPointers: 0, maxPressure: 0, tiltSeen: false, moveSkip: 0, prompts: {}, append: false, surface: null };
-  const C_PROMPTS = [
-    ['finger', 'Dedo', 'Finger'], ['pen', 'Lápiz de bandeja', 'Tray pen'], ['two', 'Dos dedos', 'Two fingers'],
-    ['penfinger', 'Lápiz y dedo a la vez', 'Pen and finger together'], ['palm', 'Palma o puño', 'Palm or fist']
-  ];
-
-  function capReset() {
-    cap.sample = []; cap.total = 0; cap.byType = {}; cap.byPointerType = {}; cap.last = '';
-    cap.pointers = new Set(); cap.maxPointers = 0; cap.maxPressure = 0; cap.tiltSeen = false; cap.moveSkip = 0;
-  }
-
-  function setText(id, text) { const n = document.getElementById(id); if (n) n.textContent = text; }
-
-  function onCapEvent(e) {
-    if (!cap.active) return;
-    const n = normalizePointerEvent(e);
-    cap.total++;
-    cap.byType[n.type] = (cap.byType[n.type] || 0) + 1;
-    if (e.type.startsWith('pointer')) {
-      cap.byPointerType[n.pointerType] = (cap.byPointerType[n.pointerType] || 0) + 1;
-      if (e.type === 'pointerdown') cap.pointers.add(n.pointerId);
-      if (e.type === 'pointerup' || e.type === 'pointercancel') cap.pointers.delete(n.pointerId);
-      cap.maxPointers = Math.max(cap.maxPointers, cap.pointers.size);
-      cap.maxPressure = Math.max(cap.maxPressure, n.pressure);
-      if (n.tiltX || n.tiltY) cap.tiltSeen = true;
-      if (n.pointerType !== cap.last) { cap.last = n.pointerType; beep(); }
-    }
-    const keep = e.type !== 'pointermove' && e.type !== 'touchmove' ? true : (++cap.moveSkip % 6 === 0);
-    if (keep && cap.sample.length < 600) cap.sample.push(n);
-    setText('c-count', String(cap.total));
-    setText('c-last', cap.last || '—');
-    setText('c-pointers', `${cap.pointers.size} (max ${cap.maxPointers})`);
-  }
-
-  function capTick() {
-    const left = Math.max(0, 15000 - (Date.now() - cap.startedAt));
-    setText('c-time', `0:${pad2(Math.ceil(left / 1000))}`);
-    if (left <= 0) finishCapture('timeout');
-  }
-
-  function startCapture() {
-    if (cap.active) return;
-    if (!cap.append) capReset();
-    cap.active = true;
-    cap.startedAt = Date.now();
-    store.setScenarioResult('C', 'running');
-    cap.tickId = setInterval(capTick, 250);
-    say('C: captura de punteros iniciada (15 s)', 'C: pointer capture started (15 s)');
-    refresh();
-    renderPane(true);
-    const surface = document.getElementById('c-surface');
-    if (surface) { surface.focus({ preventScroll: true }); surface.scrollIntoView({ block: 'nearest' }); }
-  }
-
-  function finishCapture(reason) {
-    if (!cap.active) return;
-    clearInterval(cap.tickId);
-    cap.active = false;
-    const pointerEvents = POINTER_EVENTS.reduce((a, k) => a + (cap.byType[k] || 0), 0);
-    const payload = {
-      totalEvents: cap.total,
-      pointerEvents,
-      byEventType: cap.byType,
-      byPointerType: cap.byPointerType,
-      pointerTypesObserved: Object.keys(cap.byPointerType),
-      maxSimultaneousPointers: cap.maxPointers,
-      maxPressure: cap.maxPressure,
-      tiltReported: cap.tiltSeen,
-      promptsDone: Object.assign({}, cap.prompts),
-      stoppedBy: reason,
-      eventsSample: cap.sample.slice(-200)
-    };
-    if (cap.total > 0) {
-      store.setScenarioResult('C', 'pass', payload);
-      say(`C terminado: ${cap.total} eventos, tipos: ${payload.pointerTypesObserved.join(', ') || '—'}`, `C finished: ${cap.total} events, types: ${payload.pointerTypesObserved.join(', ') || '—'}`);
-    } else {
-      store.setScenarioResult('C', 'running', payload);
-      say('C: 0 eventos; reintenta o salta con motivo', 'C: 0 events; retry or skip with a reason', 'warn');
-    }
-    if (reason !== 'left') { refresh(); if (activeId === 'C') renderPane(true); }
-  }
-
-  PANES.C = {
-    html() {
-      const s = sc('C');
-      const p = s.payload;
-      const zero = !cap.active && s.status === 'running' && p && p.totalEvents === 0;
-      const chips = C_PROMPTS.map((c) => `<label class="ds-check probe-opt"><input type="checkbox" data-chg="c-prompt" data-key="${c[0]}"${cap.prompts[c[0]] ? ' checked' : ''}><span class="ds-check__box">${ic('check', 'sm')}</span>${bi(c[1], c[2])}</label>`).join('');
-      return `<p class="probe-lead"><span lang="es">Dedo, luego lápiz de bandeja, luego dos dedos. Marca «hecho» en cada indicación.</span><span class="en" lang="en">Finger, then tray pen, then two fingers. Tick each prompt when done.</span></p>
-        <div class="probe-row">
-          ${cap.active ? btn('c-stop', 'Detener', 'Stop', { variant: 'danger', icon: 'x' }) : btn('c-start', p && p.totalEvents ? 'Capturar de nuevo (15 s)' : 'Iniciar captura (15 s)', p && p.totalEvents ? 'Capture again (15 s)' : 'Start capture (15 s)', { icon: 'play' })}
-          <label class="ds-switch"><input type="checkbox" role="switch" data-chg="c-append"${cap.append ? ' checked' : ''}><span class="ds-switch__track"></span><span>${biInline('Añadir a la captura anterior', 'Append to previous capture')}</span></label>
-          <label class="ds-switch"><input type="checkbox" role="switch" data-chg="c-mute"${beepMuted ? ' checked' : ''}><span class="ds-switch__track"></span><span>${biInline('Silenciar pitido', 'Mute beep')}</span></label>
-        </div>
-        ${zero ? notice('0 eventos registrados. Toca la superficie y vuelve a empezar, o salta con motivo.', '0 events recorded. Touch the surface and start again, or skip with a reason.', 'triangle-alert') : ''}
-        <div class="probe-live" aria-live="polite">
-          <span>${biInline('Grabando', 'Recording')}: <strong id="c-time">${cap.active ? '0:15' : '—'}</strong></span>
-          <span>${biInline('Eventos', 'Events')}: <strong id="c-count">${cap.total}</strong></span>
-          <span>${biInline('Último observado', 'Last observed')}: <strong id="c-last">${esc(cap.last || '—')}</strong></span>
-          <span>${biInline('Punteros', 'Pointers')}: <strong id="c-pointers">${cap.pointers.size} (max ${cap.maxPointers})</strong></span>
-        </div>
-        <div class="probe-fill">
-          <div class="probe-surface${cap.active ? ' probe-surface--rec' : ''}" id="c-surface" role="application" tabindex="0" aria-label="Superficie de captura / Capture surface"><canvas id="c-canvas"></canvas></div>
-        </div>
-        <div class="probe-opts" role="group" aria-label="Indicaciones / Prompts">${chips}</div>
-        ${p && p.totalEvents ? `<h3 class="probe-block__title">${biInline('Resultado', 'Result')}</h3>${kv([
-          ['Tipos observados', 'Pointer types observed', esc(p.pointerTypesObserved.join(', ') || '—')],
-          ['Eventos por tipo', 'Events by type', esc(safeJson(p.byEventType))],
-          ['Punteros simultáneos máx.', 'Max simultaneous pointers', p.maxSimultaneousPointers],
-          ['Presión máx. · inclinación', 'Max pressure · tilt', `${p.maxPressure.toFixed(2)} · ${p.tiltReported ? 'sí/yes' : 'no'}`]
-        ])}<h3 class="probe-block__title">${biInline('Últimos eventos (tipo, coordenadas)', 'Latest events (type, coordinates)')}</h3>${dump(p.eventsSample.slice(-8).map((e) => `${e.type} ${e.pointerType}#${e.pointerId} (${Math.round(e.clientX)}, ${Math.round(e.clientY)}) p=${e.pressure.toFixed(2)}`).join('\n'))}` : ''}`;
-    },
-    bind() {
-      const surface = document.getElementById('c-surface');
-      const canvas = document.getElementById('c-canvas');
-      const ink = makeInkSurface(surface, canvas, onCapEvent, () => cap.active);
-      if (!cap.active) ink.clear();
-      const leave = () => { if (cap.active) finishCapture('left'); ink.destroy(); };
-      leave.soft = () => ink.destroy();
-      return leave;
-    }
-  };
-  acts['c-start'] = startCapture;
-  acts['c-stop'] = () => finishCapture('stop');
-  acts['c-append'] = (t) => { cap.append = t.checked; };
-  acts['c-mute'] = (t) => { beepMuted = t.checked; };
-  acts['c-prompt'] = (t) => { cap.prompts[t.dataset.key] = t.checked; };
-
-  /* ------------------------------------------------------------------ D: gesture ownership */
-
-  const OPT_MOVES = [['moves', 'Recibimos movimientos', 'We got moves'], ['stolen', 'Robados', 'Stolen'], ['both', 'Ambos', 'Both'], ['none', 'Ninguno', 'None']];
-  const OPT_PINCH = [['pointers', 'Dos punteros', 'Two pointers'], ['stolen', 'Robados', 'Stolen'], ['both', 'Ambos', 'Both'], ['none', 'Ninguno', 'None']];
-  const OPT_FREEZE = [['events', 'Eventos para nosotros', 'Events to us'], ['not', 'No llegaron', 'Did not arrive']];
-  const OPT_INK = [['ours', 'Nuestra tinta', 'Our ink'], ['acetate', 'Acetato de Overlay', 'Overlay acetate'], ['both', 'Ambas', 'Both'], ['none', 'Ninguna', 'None']];
-  const D_PASS = new Set(['moves', 'pointers', 'both', 'events', 'ours']);
-  const TRIALS = {
-    D1: { es: 'Overlay OFF. Un dedo arrastra.', en: 'Overlay OFF. One-finger drag.', need: 'off', opts: OPT_MOVES },
-    D2: { es: 'Overlay OFF. Pellizco.', en: 'Overlay OFF. Pinch.', need: 'off', opts: OPT_PINCH },
-    D3: { es: 'Overlay ON. Un dedo arrastra.', en: 'Overlay ON. One-finger drag.', need: 'on', opts: OPT_MOVES },
-    D4: { es: 'Overlay ON. Pellizco.', en: 'Overlay ON. Pinch.', need: 'on', opts: OPT_PINCH },
-    D5: { es: 'Freeze ON. Pellizco o arrastre.', en: 'Freeze ON. Pinch or drag.', need: 'freeze', opts: OPT_FREEZE },
-    D6: { es: 'Coge el lápiz. ¿Se abre Overlay solo? ¿Quién pinta?', en: 'Pick up the pen. Does Overlay open by itself? Who draws?', need: 'pen', opts: OPT_INK }
-  };
-  const dLive = { active: null, measuring: null, counts: null, naOpen: {}, ink: null };
-
-  function newCounts() { return { pointerdown: 0, pointermove: 0, pointerup: 0, pointercancel: 0, touch: 0, maxPointers: 0, pointerTypes: {}, down: new Set() }; }
-
-  function onDEvent(e) {
-    const c = dLive.counts;
-    if (!c || !dLive.measuring) return;
-    if (e.type.startsWith('pointer')) {
-      c[e.type]++;
-      c.pointerTypes[e.pointerType || 'unknown'] = (c.pointerTypes[e.pointerType || 'unknown'] || 0) + 1;
-      if (e.type === 'pointerdown') c.down.add(e.pointerId);
-      if (e.type === 'pointerup' || e.type === 'pointercancel') c.down.delete(e.pointerId);
-      c.maxPointers = Math.max(c.maxPointers, c.down.size);
-    } else if (e.type.startsWith('touch')) c.touch++;
-    setText('d-live', dCountsText(c));
-  }
-
-  function dCountsText(c) {
-    return `down ${c.pointerdown} · move ${c.pointermove} · up ${c.pointerup} · cancel ${c.pointercancel} · touch ${c.touch} · max ${c.maxPointers} ptr`;
-  }
-
-  function dFirstOpen() {
-    return Object.keys(TRIALS).find((tid) => !isTerminalStatus(sc('D').trials[tid].status)) || 'D1';
-  }
-
-  function dAllowed(tid, group) {
-    const t = sc('D').trials[tid];
-    const need = TRIALS[tid].need;
-    if (need === 'off') return !t.overlayOn;
-    if (need === 'on') return t.overlayOn === true;
-    if (need === 'freeze') return t.freezeOn === true;
-    if (need === 'pen') return group === 'off' ? true : t.overlayOn === true;
-    return true;
-  }
-
-  function dEvaluate(tid) {
-    const t = sc('D').trials[tid];
-    if (t.status === 'na') return;
-    let status = 'idle';
-    if (tid === 'D6') {
-      if (t.resultOn && dAllowed(tid, 'on')) status = D_PASS.has(t.resultOn) ? 'pass' : 'fail';
-      else if (t.resultOff) status = 'running';
-    } else if (t.result && dAllowed(tid)) status = D_PASS.has(t.result) ? 'pass' : 'fail';
-    store.setTrialResult(tid, status, {});
-    if (sc('D').status === 'idle' && status !== 'idle') store.setScenarioResult('D', 'running');
-  }
-
-  function trialRow(tid) {
-    const def = TRIALS[tid];
-    const t = sc('D').trials[tid];
-    const active = dLive.active === tid;
-    const overlayTrial = def.need === 'on' || tid === 'D6';
-    const hole = holeTrial(tid) && ['D3', 'D4', 'D6'].includes(tid) && t.status !== 'idle';
-    const head = `<button type="button" class="probe-trial__head" data-act="d-open" data-tid="${tid}" aria-expanded="${active}">
-        <span class="probe-trial__id">${tid}</span><span class="probe-trial__title">${bi(def.es, def.en)}</span>
-        ${overlayTrial ? `<span class="ds-badge ds-badge--warning">${ic('triangle-alert', 'sm')}Overlay ON</span>` : ''}${def.need === 'freeze' ? `<span class="ds-badge ds-badge--info">${ic('hand', 'sm')}Freeze ON</span>` : ''}
-        ${statusBadge(t.status)}</button>`;
-    if (!active) return `<li class="probe-trial${overlayTrial ? ' probe-trial--overlay' : ''}${hole ? ' probe-trial--hole' : ''}">${head}</li>`;
-    const measuring = dLive.measuring === tid;
-    const measureText = measuring ? dCountsText(dLive.counts) : (t.measure ? dCountsText(Object.assign(newCounts(), t.measure)) : 'sin medir / not measured');
-    const boxLabel = def.need === 'freeze' ? ['Freeze estuvo ON', 'Freeze was ON', 'freezeOn', t.freezeOn] : ['Overlay estuvo ON', 'Overlay was ON', 'overlayOn', t.overlayOn];
-    const needText = def.need === 'off' ? ['Este ensayo pide Overlay OFF: deja la casilla sin marcar.', 'This trial needs Overlay OFF: leave the box unticked.']
-      : def.need === 'on' ? ['Este ensayo pide Overlay ON: marca la casilla.', 'This trial needs Overlay ON: tick the box.']
-      : def.need === 'freeze' ? ['Este ensayo pide Freeze ON: marca la casilla.', 'This trial needs Freeze ON: tick the box.']
-      : ['Prueba primero con Overlay OFF; marca la casilla para la prueba con Overlay ON.', 'Try with Overlay OFF first; tick the box for the Overlay ON try.'];
-    const radios = (group, name, resultKey) => {
-      const allowed = dAllowed(tid, group);
-      return def.opts.map((o) => radio(name, o[0], t[resultKey] === o[0], !allowed, o[1], o[2], `data-chg="d-result" data-tid="${tid}" data-key="${resultKey}"`)).join('');
-    };
-    const results = tid === 'D6'
-      ? `<div class="probe-trial__result"><p class="t-caption">${biInline('Con Overlay OFF', 'With Overlay OFF')}</p><div class="probe-opts" role="radiogroup">${radios('off', 'd6off', 'resultOff')}</div></div>
-         <div class="probe-trial__result"><p class="t-caption">${biInline('Con Overlay ON', 'With Overlay ON')}</p><div class="probe-opts" role="radiogroup">${radios('on', 'd6on', 'resultOn')}</div></div>`
-      : `<div class="probe-trial__result"><p class="t-caption">${biInline('¿Qué pasó?', 'What happened?')}</p><div class="probe-opts" role="radiogroup">${radios('x', tid + 'r', 'result')}</div></div>`;
-    const naOpen = dLive.naOpen[tid];
-    return `<li class="probe-trial probe-trial--active${overlayTrial ? ' probe-trial--overlay' : ''}${hole ? ' probe-trial--hole' : ''}">${head}
-      <div class="probe-trial__body">
-        <p class="probe-note"><span lang="es">${needText[0]}</span><span class="en" lang="en">${needText[1]}</span></p>
-        <div class="probe-row">
-          ${check(tid + 'cb', Boolean(boxLabel[3]), false, boxLabel[0], boxLabel[1], `data-chg="d-check" data-tid="${tid}" data-key="${boxLabel[2]}"`)}
-          ${measuring ? btn('d-measure-stop', 'Parar medición', 'Stop measuring', { variant: 'danger', icon: 'x', attrs: `data-tid="${tid}"` }) : btn('d-measure', 'Medir en la superficie', 'Measure on the surface', { variant: 'secondary', icon: 'play', attrs: `data-tid="${tid}"` })}
-        </div>
-        <p class="probe-note"><span class="probe-mono"${measuring ? ' id="d-live"' : ''}>${esc(measureText)}</span></p>
-        ${results}
-        ${field(['Notas', 'Notes'], '', `<input class="ds-input" type="text" data-chg="d-notes" data-tid="${tid}" value="${esc(t.status === 'na' ? '' : t.notes)}" autocomplete="off">`)}
-        <div class="probe-row">
-          ${btn('d-na-toggle', 'No pude hacerlo…', 'I could not do it…', { variant: 'ghost', attrs: `data-tid="${tid}"` })}
-        </div>
-        ${naOpen ? `<div class="probe-block">${field(['Motivo (obligatorio)', 'Reason (required)'], '', `<input class="ds-input" type="text" id="d-na-reason" value="${esc(t.status === 'na' ? t.notes : '')}" placeholder="no pude cambiar Overlay">`)}
-          <div class="probe-row">${btn('d-na-confirm', 'Marcar n/a', 'Mark n/a', { attrs: `data-tid="${tid}"` })}</div></div>` : ''}
-      </div></li>`;
-  }
-
-  PANES.D = {
-    html() {
-      if (!dLive.active) dLive.active = dFirstOpen();
-      return `<div class="probe-surface probe-surface--fixed" id="d-surface" role="application" tabindex="0" aria-label="Superficie de ensayo / Trial surface">
-          <canvas id="d-canvas"></canvas>
-          <div class="probe-surface__hud"><span class="ds-badge ds-badge--info">${ic('pen', 'sm')}${dLive.active}</span></div>
-        </div>
-        <div class="probe-scroll"><p class="probe-lead"><span lang="es">Seis ensayos físicos. Tu tinta local aparece en la superficie: así ves quién pinta, nosotros u Overlay.</span><span class="en" lang="en">Six physical trials. Our local ink shows on the surface so you can see who draws, us or Overlay.</span></p>
-        <div class="probe-row">${btn('d-clear', 'Borrar tinta', 'Clear ink', { variant: 'secondary', icon: 'eraser' })}</div>
-        <ol class="probe-trials">${Object.keys(TRIALS).map(trialRow).join('')}</ol></div>`;
-    },
-    bind() {
-      const canvas = document.getElementById('d-canvas');
-      const ink = makeInkSurface(document.getElementById('d-surface'), canvas, onDEvent, () => true);
-      dLive.ink = ink;
-      if (dLive.snap) {
-        const img = new Image();
-        img.onload = () => canvas.getContext('2d').drawImage(img, 0, 0, canvas.clientWidth, canvas.clientHeight);
-        img.src = dLive.snap;
-      }
-      const leave = () => { dLive.measuring = null; dLive.ink = null; dLive.snap = null; ink.destroy(); };
-      leave.soft = () => { dLive.snap = canvas.toDataURL(); ink.destroy(); };
-      return leave;
-    }
-  };
-  acts['d-open'] = (t) => { dLive.measuring = null; dLive.active = dLive.active === t.dataset.tid ? null : t.dataset.tid; renderPane(true); };
-  acts['d-clear'] = () => { dLive.snap = null; if (dLive.ink) dLive.ink.clear(); };
-  acts['d-measure'] = (t) => { dLive.measuring = t.dataset.tid; dLive.counts = newCounts(); renderPane(true); };
-  acts['d-measure-stop'] = (t) => {
-    const tid = t.dataset.tid;
-    const c = dLive.counts;
-    dLive.measuring = null;
-    const measure = { pointerdown: c.pointerdown, pointermove: c.pointermove, pointerup: c.pointerup, pointercancel: c.pointercancel, touch: c.touch, maxPointers: c.maxPointers, pointerTypes: c.pointerTypes };
-    store.setTrialResult(tid, sc('D').trials[tid].status, { measure, eventsReceived: c.pointerdown + c.pointermove });
-    say(`${tid} medido: ${dCountsText(c)}`, `${tid} measured: ${dCountsText(c)}`);
-    afterChange();
-  };
-  acts['d-check'] = (t) => {
-    const tid = t.dataset.tid;
-    const d = {}; d[t.dataset.key] = t.checked;
-    store.setTrialResult(tid, sc('D').trials[tid].status, d);
-    dEvaluate(tid);
-    say(`${tid}: ${t.dataset.key === 'freezeOn' ? 'Freeze' : 'Overlay'} estuvo ${t.checked ? 'ON' : 'OFF'}`, `${tid}: ${t.dataset.key === 'freezeOn' ? 'Freeze' : 'Overlay'} was ${t.checked ? 'ON' : 'OFF'}`);
-    afterChange();
-  };
-  acts['d-result'] = (t) => {
-    const tid = t.dataset.tid;
-    const d = {}; d[t.dataset.key] = t.value;
-    store.setTrialResult(tid, sc('D').trials[tid].status === 'na' ? 'idle' : sc('D').trials[tid].status, d);
-    dEvaluate(tid);
-    const st = sc('D').trials[tid].status;
-    say(`${tid}: ${t.value} → ${st}`, `${tid}: ${t.value} → ${st}`);
-    afterChange();
-  };
-  acts['d-notes'] = (t) => {
-    const tr = sc('D').trials[t.dataset.tid];
-    if (tr.status === 'na') return;
-    tr.notes = t.value;
-    store.persist();
-  };
-  acts['d-na-toggle'] = (t) => { dLive.naOpen[t.dataset.tid] = !dLive.naOpen[t.dataset.tid]; renderPane(true); };
-  acts['d-na-confirm'] = (t) => {
-    const tid = t.dataset.tid;
-    const reason = (document.getElementById('d-na-reason').value || '').trim();
-    if (!reason) { document.getElementById('d-na-reason').setAttribute('aria-invalid', 'true'); say(`${tid}: n/a necesita motivo`, `${tid}: n/a needs a reason`, 'warn'); return; }
-    store.setTrialResult(tid, 'na', { notes: reason });
-    dLive.naOpen[tid] = false;
-    say(`${tid}: n/a — ${reason}`, `${tid}: n/a — ${reason}`);
-    dLive.active = dFirstOpen();
-    afterChange();
-  };
-
-  /* ------------------------------------------------------------------ E: local ink with zoom and pan */
-
-  const ink = { strokes: [], view: { scale: 1, tx: 0, ty: 0 }, tool: 'draw', step: 1 };
-  const E_PAGE = { x: 80, y: 60, w: 640, h: 300 };
-
-  function viewApply(v, p) { return { x: p.x * v.scale + v.tx, y: p.y * v.scale + v.ty }; }
-
-  function drawScene(canvas) {
-    const dpr = window.devicePixelRatio || 1;
-    const ctx = canvas.getContext('2d');
-    const w = canvas.width / dpr;
-    const h = canvas.height / dpr;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-    const v = ink.view;
-    ctx.setTransform(dpr * v.scale, 0, 0, dpr * v.scale, dpr * v.tx, dpr * v.ty);
-    // content: a paper page with a registration cross and a labelled grid, so anchoring is visible
-    ctx.fillStyle = tok('--color-paper');
-    ctx.fillRect(E_PAGE.x, E_PAGE.y, E_PAGE.w, E_PAGE.h);
-    ctx.strokeStyle = tok('--color-line-strong');
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(E_PAGE.x, E_PAGE.y, E_PAGE.w, E_PAGE.h);
-    ctx.strokeStyle = tok('--color-lavender');
-    ctx.lineWidth = 1;
-    for (let y = E_PAGE.y + 24; y < E_PAGE.y + E_PAGE.h; y += 24) { ctx.beginPath(); ctx.moveTo(E_PAGE.x, y); ctx.lineTo(E_PAGE.x + E_PAGE.w, y); ctx.stroke(); }
-    ctx.strokeStyle = tok('--color-teal');
-    ctx.lineWidth = 3;
-    const cx = E_PAGE.x + E_PAGE.w / 2;
-    const cy = E_PAGE.y + E_PAGE.h / 2;
-    ctx.beginPath(); ctx.moveTo(cx - 14, cy); ctx.lineTo(cx + 14, cy); ctx.moveTo(cx, cy - 14); ctx.lineTo(cx, cy + 14); ctx.stroke();
-    ctx.fillStyle = tok('--color-ink-2');
-    ctx.font = `${tok('--fw-medium')} 16px ${tok('--font-sans')}`;
-    ctx.fillText('Contenido / Content (0,0)', E_PAGE.x + 12, E_PAGE.y + 22);
-    ctx.fillText(`(${E_PAGE.w},${E_PAGE.h})`, E_PAGE.x + E_PAGE.w - 80, E_PAGE.y + E_PAGE.h - 10);
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    for (const s of ink.strokes) {
-      ctx.strokeStyle = inkColor(s.pointerType);
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      s.pts.forEach((p, i) => { if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); });
-      if (s.pts.length === 1) ctx.lineTo(s.pts[0].x + 0.1, s.pts[0].y);
-      ctx.stroke();
-    }
-  }
-
-  function setScale(canvas, scale) {
-    const s = Math.min(4, Math.max(0.25, Number(scale.toFixed(2))));
-    const v = ink.view;
-    const dpr = window.devicePixelRatio || 1;
-    const w = canvas.width / dpr;
-    const h = canvas.height / dpr;
-    const cx = (w / 2 - v.tx) / v.scale;
-    const cy = (h / 2 - v.ty) / v.scale;
-    v.scale = s;
-    v.tx = w / 2 - cx * s;
-    v.ty = h / 2 - cy * s;
-    drawScene(canvas);
-    setText('e-zoom', Math.round(s * 100) + '%');
-  }
-
-  function eVerdict() { const p = sc('E').payload || {}; return p; }
-
-  function eSave(partial) {
-    const p = Object.assign({}, eVerdict(), partial);
-    p.strokeCount = ink.strokes.length;
-    p.viewMatrix = Object.assign({}, ink.view);
-    const s1 = p.step1, s2 = p.step2;
-    let status = sc('E').status === 'idle' ? 'running' : sc('E').status;
-    if (s1 && s1.verdict && s2 && s2.verdict && (s2.verdict !== 'cannot' || (s2.note || '').trim())) status = s1.verdict === 'floats' ? 'fail' : 'pass';
-    else if (status === 'pass' || status === 'fail') status = 'running';
-    store.setScenarioResult('E', status, p);
-    store.state.scenarios.E.strokeCount = ink.strokes.length;
-    store.persist();
-  }
-
-  PANES.E = {
-    html() {
-      const p = eVerdict();
-      const s1 = p.step1 || {};
-      const s2 = p.step2 || {};
-      const zoomPct = Math.round(ink.view.scale * 100);
-      return `<div class="probe-surface probe-surface--fixed" id="e-surface" role="application" tabindex="0" aria-label="Superficie de tinta / Ink surface"><canvas id="e-canvas"></canvas></div>
-        <div class="probe-zoombar">
-          <div class="ds-dock" role="toolbar" aria-label="Herramienta / Tool">
-            <button type="button" class="ds-tool" aria-pressed="${ink.tool === 'draw'}" data-act="e-tool" data-key="draw">${ic('pen', 'lg')}<span lang="es">Dibujar</span><span lang="en" class="ds-tool__en">Draw</span></button>
-            <button type="button" class="ds-tool" aria-pressed="${ink.tool === 'pan'}" data-act="e-tool" data-key="pan">${ic('hand', 'lg')}<span lang="es">Mover</span><span lang="en" class="ds-tool__en">Pan</span></button>
-          </div>
-          <div class="ds-zoom" role="group" aria-label="Zoom">
-            <button type="button" class="ds-iconbtn ds-iconbtn--board" data-act="e-zoom" data-delta="-0.25" aria-label="Alejar / Zoom out">${ic('minus', 'xl')}</button>
-            <span class="ds-zoom__value" id="e-zoom" role="status">${zoomPct}%</span>
-            <button type="button" class="ds-iconbtn ds-iconbtn--board" data-act="e-zoom" data-delta="0.25" aria-label="Acercar / Zoom in">${ic('plus', 'xl')}</button>
-            <button type="button" class="ds-iconbtn ds-iconbtn--board" data-act="e-fit" aria-label="Ajustar / Fit">${ic('maximize', 'xl')}</button>
-          </div>
-          ${btn('e-150', 'Zoom 150 %', 'Zoom 150%', { variant: 'secondary', icon: 'zoom-in' })}
-          ${btn('e-clear', 'Borrar tinta', 'Clear ink', { variant: 'ghost', icon: 'eraser' })}
-        </div>
-        <div class="probe-scroll"><p class="probe-lead"><span lang="es">Nuestra tinta debe quedarse en el contenido al hacer zoom. La tinta de Overlay no debe seguir nuestro zoom.</span><span class="en" lang="en">Our ink must stay on the content when you zoom. Overlay ink must not follow our zoom.</span></p><div class="probe-block">
-          <h3 class="probe-block__title">1 · ${biInline('Nuestra tinta', 'Our ink')}</h3>
-          <p class="probe-note"><span lang="es">Overlay OFF. Dibuja con el dedo, toca «Zoom 150 %» y mira si el trazo sigue sobre el contenido.</span><span class="en" lang="en">Overlay OFF. Draw with a finger, tap “Zoom 150%” and check the stroke stays on the content.</span></p>
-          <div class="probe-opts">${check('e1overlay', Boolean(s1.overlayOn), false, 'Overlay estuvo ON', 'Overlay was ON', 'data-chg="e-check" data-step="step1"')}</div>
-          <div class="probe-opts" role="radiogroup">${radio('e1v', 'anchored', s1.verdict === 'anchored', false, 'Sí, anclada', 'Yes, anchored', 'data-chg="e-verdict" data-step="step1"')}${radio('e1v', 'floats', s1.verdict === 'floats', false, 'No, flota', 'No, it floats', 'data-chg="e-verdict" data-step="step1"')}</div>
-        </div>
-        <div class="probe-block probe-block--warn">
-          <h3 class="probe-block__title">2 · ${biInline('Acetato de Overlay', 'Overlay ink')}</h3>
-          <p class="probe-note"><span lang="es">Overlay ON. Dibuja con el lápiz de bandeja, luego haz zoom en nuestra vista. La tinta de Overlay no debería seguir. Foto opcional.</span><span class="en" lang="en">Overlay ON. Draw with the tray pen, then zoom our view. Overlay ink should not follow. Photo optional.</span></p>
-          <div class="probe-opts">${check('e2overlay', Boolean(s2.overlayOn), false, 'Overlay estuvo ON', 'Overlay was ON', 'data-chg="e-check" data-step="step2"')}</div>
-          <div class="probe-opts" role="radiogroup">${radio('e2v', 'notfollow', s2.verdict === 'notfollow', false, 'No siguió', 'Did not follow', 'data-chg="e-verdict" data-step="step2"')}${radio('e2v', 'followed', s2.verdict === 'followed', false, 'Siguió', 'Followed', 'data-chg="e-verdict" data-step="step2"')}${radio('e2v', 'cannot', s2.verdict === 'cannot', false, 'No pude probar', 'Could not test', 'data-chg="e-verdict" data-step="step2"')}</div>
-          ${field(['Notas (obligatorio si no pudiste probar)', 'Notes (required if you could not test)'], '', `<input class="ds-input" type="text" data-chg="e-note" value="${esc(s2.note || '')}" autocomplete="off">`)}
-        </div>
-        <p class="probe-note">${biInline('viewMatrix', 'viewMatrix')}: <span class="probe-mono">${esc(safeJson(ink.view))}</span> · ${ink.strokes.length} ${biInline('trazos', 'strokes')}</p></div>`;
-    },
-    bind() {
-      const surface = document.getElementById('e-surface');
-      const canvas = document.getElementById('e-canvas');
-      const fit = () => { fitCanvas(canvas); drawScene(canvas); };
-      const ro = new ResizeObserver(fit);
-      ro.observe(canvas);
-      fit();
-      let current = null;
-      let panLast = null;
-      const toContent = (e) => {
-        const r = canvas.getBoundingClientRect();
-        return { x: (e.clientX - r.left - ink.view.tx) / ink.view.scale, y: (e.clientY - r.top - ink.view.ty) / ink.view.scale };
-      };
-      const down = (e) => {
-        surface.setPointerCapture && surface.setPointerCapture(e.pointerId);
-        if (ink.tool === 'pan') { panLast = { x: e.clientX, y: e.clientY }; return; }
-        current = { pointerType: e.pointerType || 'mouse', step: ink.step, viewAtDraw: Object.assign({}, ink.view), pts: [toContent(e)] };
-        ink.strokes.push(current);
-        if (sc('E').status === 'idle') { store.setScenarioResult('E', 'running'); refresh(); }
-        drawScene(canvas);
-      };
-      const move = (e) => {
-        if (panLast) { ink.view.tx += e.clientX - panLast.x; ink.view.ty += e.clientY - panLast.y; panLast = { x: e.clientX, y: e.clientY }; drawScene(canvas); return; }
-        if (!current) return;
-        current.pts.push(toContent(e));
-        drawScene(canvas);
-      };
-      const up = () => {
-        if (current) { eSave({}); refresh(); say(`E: trazo ${ink.strokes.length} dibujado a ${Math.round(ink.view.scale * 100)} %`, `E: stroke ${ink.strokes.length} drawn at ${Math.round(ink.view.scale * 100)}%`); }
-        current = null; panLast = null;
-      };
-      const wheel = (e) => { e.preventDefault(); setScale(canvas, ink.view.scale * (e.deltaY < 0 ? 1.1 : 1 / 1.1)); };
-      surface.addEventListener('pointerdown', down);
-      surface.addEventListener('pointermove', move);
-      surface.addEventListener('pointerup', up);
-      surface.addEventListener('pointercancel', up);
-      surface.addEventListener('wheel', wheel, { passive: false });
-      return () => { ro.disconnect(); surface.removeEventListener('pointerdown', down); surface.removeEventListener('pointermove', move); surface.removeEventListener('pointerup', up); surface.removeEventListener('pointercancel', up); surface.removeEventListener('wheel', wheel); };
-    }
-  };
-  const eCanvas = () => document.getElementById('e-canvas');
-  acts['e-tool'] = (t) => { ink.tool = t.dataset.key; renderPane(true); };
-  acts['e-zoom'] = (t) => { setScale(eCanvas(), ink.view.scale + Number(t.dataset.delta)); eSave({}); };
-  acts['e-fit'] = () => { ink.view = { scale: 1, tx: 0, ty: 0 }; setScale(eCanvas(), 1); eSave({}); };
-  acts['e-150'] = () => { setScale(eCanvas(), 1.5); eSave({}); say('E: zoom a 150 %', 'E: zoom to 150%'); };
-  acts['e-clear'] = () => { ink.strokes = []; drawScene(eCanvas()); eSave({}); renderHead(); };
-  acts['e-check'] = (t) => {
-    const p = eVerdict();
-    const step = Object.assign({}, p[t.dataset.step], { overlayOn: t.checked });
-    const part = {}; part[t.dataset.step] = step;
-    eSave(part);
-    afterChange({ pane: false });
-  };
-  acts['e-verdict'] = (t) => {
-    const p = eVerdict();
-    const step = Object.assign({}, p[t.dataset.step], { verdict: t.value, viewMatrix: Object.assign({}, ink.view), strokes: ink.strokes.length, recordedAt: new Date().toISOString() });
-    const part = {}; part[t.dataset.step] = step;
-    eSave(part);
-    say(`E ${t.dataset.step === 'step1' ? '1' : '2'}: veredicto ${t.value}`, `E ${t.dataset.step === 'step1' ? '1' : '2'}: verdict ${t.value}`);
-    afterChange({ pane: false });
-  };
-  acts['e-note'] = (t) => {
-    const p = eVerdict();
-    eSave({ step2: Object.assign({}, p.step2, { note: t.value }) });
-    refresh();
-  };
-
-  /* ------------------------------------------------------------------ F: Chrome / Android constraints */
-
-  const visLog = [];
-  const fLive = { none: { moves: 0, cancels: 0, downs: 0 }, auto: { moves: 0, cancels: 0, downs: 0 }, pd: { touchstart: null, pointerdown: null, passive: null }, kb: null, paneScrollStart: 0, scaleStart: 1 };
-  const F_ITEMS = [
-    ['touchAction', 'touch-action: none frente a auto', 'touch-action: none vs auto'],
-    ['preventDefault', 'preventDefault en touchstart / pointerdown', 'preventDefault on touchstart / pointerdown'],
-    ['fullscreen', 'Pantalla completa', 'Fullscreen'],
-    ['pointerLock', 'Bloqueo de puntero', 'Pointer lock'],
-    ['keyboard', 'Teclado virtual', 'Virtual keyboard'],
-    ['wakeLock', 'Wake lock y visibilitychange', 'Wake lock and visibilitychange']
-  ];
-
-  function fItems() { return (sc('F').payload && sc('F').payload.items) || {}; }
-
-  function fRegister(id, value, opts) {
-    const p = sc('F').payload || { items: {} };
-    p.items = Object.assign({}, p.items);
-    p.items[id] = Object.assign({ testedAt: new Date().toISOString() }, value);
-    const all = F_ITEMS.every((i) => p.items[i[0]]);
-    store.setScenarioResult('F', all ? 'pass' : 'running', p);
-    say(`F ${id}: registrado`, `F ${id}: recorded`);
-    refresh();
-    if (!opts || opts.rerender !== false) renderPane(true);
-  }
-
-  function dims() {
-    const vv = window.visualViewport;
-    return { innerHeight: window.innerHeight, visualViewportHeight: vv ? Math.round(vv.height) : null, dvh: el.dvh.offsetHeight, visualViewportScale: vv ? vv.scale : null };
-  }
-
-  function fCheckHtml(item, body) {
-    const r = fItems()[item[0]];
-    return `<li class="probe-check"><div class="probe-check__head"><h3 class="probe-check__title">${bi(item[1], item[2])}</h3>${r ? `<span class="ds-badge ds-badge--success">${ic('circle-check', 'sm')}<span lang="es">Registrado</span><span aria-hidden="true">/</span><span lang="en">Recorded</span></span>` : `<span class="ds-badge">${ic('circle', 'sm')}<span lang="es">Sin probar</span><span aria-hidden="true">/</span><span lang="en">Untested</span></span>`}</div>
-      ${body}${r ? dump(r) : ''}</li>`;
-  }
-
-  PANES.F = {
-    html() {
-      const bodies = {
-        touchAction: `<p class="probe-note"><span lang="es">Arrastra con el dedo en cada zona y pulsa «Registrar». Mide cancelaciones de puntero, desplazamiento y zoom de la página.</span><span class="en" lang="en">Drag a finger in each zone and tap “Record”. Measures pointer cancels, scroll and page zoom.</span></p>
-          <div class="probe-zones"><div><p class="t-caption">touch-action: none</p><div class="probe-zone probe-zone--none" id="f-zone-none" tabindex="0"><div class="probe-zone__tall"></div></div></div>
-          <div><p class="t-caption">touch-action: auto</p><div class="probe-zone probe-zone--auto" id="f-zone-auto" tabindex="0"><div class="probe-zone__tall"></div></div></div></div>
-          <div class="probe-row">${btn('f-reg-touch', 'Registrar', 'Record', { variant: 'secondary', icon: 'save' })}</div>`,
-        preventDefault: `<p class="probe-note"><span lang="es">Toca la zona una vez y pulsa «Registrar».</span><span class="en" lang="en">Tap the zone once and tap “Record”.</span></p>
-          <div class="probe-zone probe-zone--tap" id="f-zone-pd" tabindex="0"><span>${biInline('Toca aquí', 'Tap here')}</span></div>
-          <div class="probe-row">${btn('f-reg-pd', 'Registrar', 'Record', { variant: 'secondary', icon: 'save' })}</div>`,
-        fullscreen: `<div class="probe-row">${btn('f-fullscreen', 'Pedir pantalla completa', 'Request fullscreen', { icon: 'maximize' })}</div>`,
-        pointerLock: `<div class="probe-row">${btn('f-lock', 'Pedir bloqueo de puntero', 'Request pointer lock', { icon: 'lock' })}</div>`,
-        keyboard: `<p class="probe-note"><span lang="es">Toca el campo; se mide si Chrome cambia el tamaño de la vista.</span><span class="en" lang="en">Tap the field; we measure whether Chrome resizes the view.</span></p>
-          <input class="ds-input" type="text" id="f-kb-input" data-chg="f-kb" placeholder="Toca aquí / Tap here" autocomplete="off"><p class="probe-note" aria-live="polite"><span id="f-kb-live"></span></p>`,
-        wakeLock: `<p class="probe-note"><span lang="es">Pide el wake lock y abre la barra lateral de SMART; vuelve a esta pestaña. Eventos de visibilidad: <strong id="f-vis">${visLog.length}</strong>.</span><span class="en" lang="en">Request the wake lock and open SMART’s side toolbar; come back to this tab. Visibility events: <strong>${visLog.length}</strong>.</span></p>
-          <div class="probe-row">${btn('f-wake', 'Pedir wake lock', 'Request wake lock', { icon: 'eye' })}${btn('f-reg-vis', 'Registrar visibilidad', 'Record visibility', { variant: 'secondary', icon: 'save' })}</div>`
-      };
-      return `<p class="probe-lead"><span lang="es">Seis comprobaciones de un toque. Un fallo es un dato, no un error.</span><span class="en" lang="en">Six one-tap checks. A failure is data, not an error.</span></p>
-        <ul class="probe-checks" role="list">${F_ITEMS.map((i) => fCheckHtml(i, bodies[i[0]])).join('')}</ul>`;
-    },
-    bind() {
-      fLive.none = { moves: 0, cancels: 0, downs: 0 };
-      fLive.auto = { moves: 0, cancels: 0, downs: 0 };
-      fLive.pd = { touchstart: null, pointerdown: null, passive: null };
-      fLive.paneScrollStart = el.pane.scrollTop;
-      fLive.scaleStart = window.visualViewport ? window.visualViewport.scale : 1;
-      const offs = [];
-      const on = (target, type, fn, opts) => { if (!target) return; target.addEventListener(type, fn, opts); offs.push(() => target.removeEventListener(type, fn, opts)); };
-      for (const key of ['none', 'auto']) {
-        const zone = document.getElementById('f-zone-' + key);
-        const inner = zone && zone.firstElementChild;
-        on(zone, 'pointerdown', () => { fLive[key].downs++; });
-        on(zone, 'pointermove', (e) => { if (e.buttons || e.pointerType === 'touch') fLive[key].moves++; });
-        on(zone, 'pointercancel', () => { fLive[key].cancels++; });
-        fLive[key].scrollStart = zone ? zone.scrollTop : 0;
-        fLive[key].zone = zone;
-      }
-      const pd = document.getElementById('f-zone-pd');
-      const rec = (name, e, after) => { fLive.pd[name] = { seen: true, cancelable: e.cancelable, defaultPreventedBefore: e.defaultPrevented, defaultPreventedAfter: after }; };
-      on(pd, 'touchstart', (e) => { const before = e.defaultPrevented; e.preventDefault(); fLive.pd.touchstart = { seen: true, cancelable: e.cancelable, defaultPreventedBefore: before, defaultPreventedAfter: e.defaultPrevented }; }, { passive: false });
-      on(pd, 'pointerdown', (e) => { const before = e.defaultPrevented; e.preventDefault(); fLive.pd.pointerdown = { seen: true, cancelable: e.cancelable, defaultPreventedBefore: before, defaultPreventedAfter: e.defaultPrevented }; });
-      on(pd, 'touchstart', (e) => {
-        let threw = null;
-        try { e.preventDefault(); } catch (err) { threw = errStr(err); }
-        fLive.pd.passive = { seen: true, defaultPreventedAfter: e.defaultPrevented, threw };
-      }, { passive: true });
-      const kb = document.getElementById('f-kb-input');
-      on(kb, 'focus', async () => {
-        const before = fLive.kbBefore || dims();
-        await sleep(900);
-        const after = dims();
-        fLive.kb = { before, after, resizedLayout: before.dvh !== after.dvh, resizedVisual: before.visualViewportHeight !== after.visualViewportHeight || before.innerHeight !== after.innerHeight };
-        if (document.getElementById('f-kb-input')) { fRegister('keyboard', fLive.kb, { rerender: false }); setText('f-kb-live', `layout ${fLive.kb.resizedLayout ? 'sí/yes' : 'no'} · visual ${fLive.kb.resizedVisual ? 'sí/yes' : 'no'}`); }
-      });
-      fLive.kbBefore = dims();
-      return () => offs.forEach((f) => f());
-    }
-  };
-  acts['f-reg-touch'] = () => {
-    const snap = (k) => ({ pointerdown: fLive[k].downs, pointermoves: fLive[k].moves, pointercancels: fLive[k].cancels, scrollDelta: fLive[k].zone ? fLive[k].zone.scrollTop - fLive[k].scrollStart : 0 });
-    fRegister('touchAction', { none: snap('none'), auto: snap('auto'), paneScrollDelta: el.pane.scrollTop - fLive.paneScrollStart, pageScrollY: window.scrollY, visualViewportScaleStart: fLive.scaleStart, visualViewportScaleNow: window.visualViewport ? window.visualViewport.scale : null });
-  };
-  acts['f-reg-pd'] = () => fRegister('preventDefault', { touchstart: fLive.pd.touchstart || { seen: false }, pointerdown: fLive.pd.pointerdown || { seen: false }, passiveTouchstart: fLive.pd.passive || { seen: false } });
-  acts['f-fullscreen'] = async () => {
-    const root = document.documentElement;
-    let r;
-    if (!root.requestFullscreen) r = { supported: false, fullscreenEnabled: document.fullscreenEnabled };
-    else {
-      try { await root.requestFullscreen(); r = { supported: true, entered: Boolean(document.fullscreenElement) }; await sleep(700); try { await document.exitFullscreen(); } catch (_) { /* ignore */ } }
-      catch (e) { r = { supported: true, entered: false, error: errStr(e) }; }
-    }
-    fRegister('fullscreen', r);
-  };
-  acts['f-lock'] = async () => {
-    const target = document.getElementById('f-zone-pd') || document.documentElement;
-    let r;
-    if (!target.requestPointerLock) r = { supported: false };
-    else {
-      const events = [];
-      const onChange = () => events.push('pointerlockchange');
-      const onError = () => events.push('pointerlockerror');
-      document.addEventListener('pointerlockchange', onChange);
-      document.addEventListener('pointerlockerror', onError);
-      try {
-        const ret = target.requestPointerLock();
-        if (ret && ret.then) await withTimeout(ret, 1500);
-        await sleep(400);
-        r = { supported: true, locked: document.pointerLockElement === target, events };
-        if (document.exitPointerLock) document.exitPointerLock();
-      } catch (e) { r = { supported: true, locked: false, error: errStr(e), events }; }
-      document.removeEventListener('pointerlockchange', onChange);
-      document.removeEventListener('pointerlockerror', onError);
-    }
-    fRegister('pointerLock', r);
-  };
-  acts['f-kb'] = () => { /* measurement happens in the focus listener */ };
-  acts['f-wake'] = async () => {
-    let r;
-    if (!('wakeLock' in navigator)) r = { supported: false };
-    else {
-      try { const lock = await navigator.wakeLock.request('screen'); r = { supported: true, acquired: true, type: lock.type }; await sleep(800); await lock.release(); r.released = true; }
-      catch (e) { r = { supported: true, acquired: false, error: errStr(e) }; }
-    }
-    r.visibilityEvents = visLog.slice(-20);
-    fRegister('wakeLock', r);
-  };
-  acts['f-reg-vis'] = () => fRegister('wakeLock', Object.assign({}, fItems().wakeLock || {}, { visibilityEvents: visLog.slice(-20), recordedAt: new Date().toISOString() }));
-
-  function recordVisibility(type) {
-    visLog.push({ at: new Date().toISOString(), type, visibilityState: document.visibilityState });
-    if (visLog.length > 100) visLog.shift();
-    say(`Pestaña: ${type} (${document.visibilityState})`, `Tab: ${type} (${document.visibilityState})`);
-    setText('f-vis', String(visLog.length));
-  }
 
   /* ------------------------------------------------------------------ G: storage and export */
 
@@ -1758,7 +864,7 @@
       const p = s.payload || {};
       const ev = store.state.evidence;
       const smoke = p.smoke;
-      const summary = BILINGUAL.scenarios.filter((m) => !m.optional && m.id !== 'G' && m.card !== false).map((m) => `<li class="probe-sumrow">${bi(m.id + ' · ' + m.es, m.en)}${statusBadge(sc(m.id).status)}</li>`).join('');
+      const summary = BILINGUAL.scenarios.filter((m) => m.id !== 'G' && m.card !== false).map((m) => `<li class="probe-sumrow">${bi(m.id + ' · ' + m.es, m.en)}${statusBadge(statusOf(m.id))}</li>`).join('');
       const lastExport = p.exports && p.exports.length ? p.exports[p.exports.length - 1] : null;
       return `<h3 class="probe-s__title" id="save-title">① ${biInline('Guardar', 'Save')}</h3>
         <p class="probe-lead"><span lang="es">Comprueba el almacenamiento, exporta el JSON y copia el registro. Deja la pestaña abierta hasta que el archivo esté en Descargas.</span><span class="en" lang="en">Check storage, export the JSON and copy the log. Leave the tab open until the file is in Downloads.</span></p>
@@ -1773,6 +879,7 @@
         <div class="probe-block ${ev.complete ? 'probe-block--tinted' : 'probe-block--warn'}">
           <h3 class="probe-block__title">${ev.complete ? biInline('evidence.complete: sí', 'evidence.complete: yes') : biInline('evidence.complete: no', 'evidence.complete: no')}</h3>
           ${ev.complete ? '' : `<ul class="probe-list-plain">${missingList(ev.missing)}</ul>`}
+          <p class="probe-note">${optionalLine()}</p>
         </div>
         ${smoke ? kv([
           ['localStorage', 'localStorage', smoke.localStorage.ok ? 'ok' : esc(smoke.localStorage.error || 'fail')],
@@ -1795,40 +902,31 @@
     afterChange();
   };
 
-  /* ------------------------------------------------------------------ H: Overlay follows content (spec v0.4 AC12–AC18, UX §16) */
+  /* ------------------------------------------------------------------ trial rows shared by P and H panes */
 
   const H_TRIALS = {
-    H1a: { surface: 'S-doc', es: 'Desplazar la página', en: 'Scroll the page', doEs: 'desplaza la página con el dedo', doEn: 'scroll the page with a finger' },
-    H1b: { surface: 'S-box', es: 'Desplazar la caja', en: 'Scroll the box', doEs: 'desplaza la caja con el dedo', doEn: 'scroll the box with a finger' },
-    H2: { surface: 'S-doc', es: 'Zoom de página (pellizco)', en: 'Pinch-zoom the page', doEs: 'haz zoom con dos dedos (pellizco)', doEn: 'pinch-zoom the page' },
-    H3: { surface: 'S-xform', es: 'Arrastrar o zoom (CSS)', en: 'Drag or zoom (CSS)', doEs: 'arrastra con un dedo o usa +/−', doEn: 'drag with one finger or use +/−' }
+    H3: {
+      es: 'Arrastrar (transformación CSS)', en: 'Drag (CSS transform)',
+      doEs: 'Arrastra al menos 400 px en una dirección y luego toca «Zoom 150 %». No toques Restablecer.',
+      doEn: 'Drag at least 400 px in one direction, then tap “Zoom 150%”. Do not press Reset.'
+    },
+    H3b: {
+      es: 'Arrastrar (lienzo redibujado)', en: 'Drag (canvas redraw)',
+      doEs: 'Arrastra al menos 400 px en una dirección. No toques Restablecer.',
+      doEn: 'Drag at least 400 px in one direction. Do not press Reset.'
+    }
   };
-  const H_WORD = { follows: ['sigue', 'follows'], stays: ['se queda', 'stays'], partial: ['parcial', 'partial'], scales: ['escala', 'scales'], 'n/a': ['n/a', 'n/a'] };
-  const H4_CHIPS = [['Visor del tablero', 'Board viewer'], ['Archivos / Files', 'Files'], ['Compartir / Share', 'Share'], ['Otra', 'Other']];
-  const H5_ROWS = [
-    ['H5a', '¿Overlay se cierra con un botón?', 'Does Overlay close with a button?', 'cuál botón / which button'],
-    ['H5b', '¿Overlay se cierra con un gesto?', 'Does Overlay close with a gesture?', 'cuál gesto / which gesture'],
-    ['H5c', '¿Overlay se cierra al devolver el lápiz a la bandeja?', 'Does Overlay close when the pen goes back in the tray?', ''],
-    ['H5d', '¿Se borra la tinta al cerrar Overlay?', 'Is the ink erased when Overlay closes?', 'se guarda / save prompt / kept'],
-    ['H5e', '¿Overlay ofrece Compartir o Guardar?', 'Does Overlay offer Share or Save?', 'cuál / which'],
-    ['H5f', '¿La sonda instalada aparece en la lista de Compartir?', 'Is the installed probe in the Share list?', ''],
-    ['H5g', '¿Ajustes de GX tiene opción de lápiz / Overlay automático?', 'Does GX Settings have a pen-pickup / Overlay auto-launch setting?', 'ruta y valores / path and values']
-  ];
-  const SHARE_KEY = 'smart-board-probe:share';
-
-  const hLive = {
-    open: null, spec: null, draft: null, recorder: null, recorderError: false, running: false, t0: 0, elapsed: 0, timerId: 0,
-    side: 'right', sheet: 'peek', err: null, saved: false, still: false, summary: null, live: { scroll: 0, vvMin: 1, vvMax: 1 },
-    lastTop: {}, tapTimes: [], recOffs: [], offs: [], paneScroll: 0, xf: { scale: 1, tx: 0, ty: 0 }, install: null, h6Na: false
-  };
-  const hTrial = (id) => store.state.overlayFollow.trials[id];
-  const hStatusOf = (t) => (Core.isHTrialTerminal(t) ? (t.verdict === 'n/a' ? 'na' : 'pass') : 'idle');
+  const H_WORD = { follows: ['sigue', 'follows'], stays: ['se queda', 'stays'], partial: ['parcial', 'partial'], 'n/a': ['n/a', 'n/a'] };
   const hWord = (v) => H_WORD[v] || [String(v), String(v)];
-  const hDoneCount = () => ['H1a', 'H1b', 'H3'].filter((id) => Core.isHTrialTerminal(hTrial(id)) && hTrial(id).overlayOn === true).length;
-  const hhmm = (iso) => { const d = new Date(iso); return isNaN(d) ? '--:--' : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
-  const fmtSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
-  const sumCounts = (o) => Object.values(o || {}).reduce((a, v) => a + (typeof v === 'number' ? v : sumCounts(v)), 0);
-  const hTimelines = () => Core.H_IDS.reduce((acc, id) => acc.concat(Array.isArray(hTrial(id).timeline) ? hTrial(id).timeline : []), []);
+  const isH = (id) => Boolean(H_TRIALS[id]);
+  const trialName = (id) => (isH(id) ? H_TRIALS[id] : BILINGUAL.penTrials[id]);
+  const answerWord = (a) => BILINGUAL.answers[a] || { es: '—', en: '—' };
+  const hStatusOf = (t) => (Core.isHTrialTerminal(t) ? (t.verdict === 'n/a' ? 'na' : 'pass') : 'idle');
+  const pStatusOf = (id) => {
+    const t = penTrial(id);
+    if (Core.isPTrialTerminal(id, t)) return t.na ? 'na' : 'pass';
+    return Core.isPTrialTouched(t) ? 'running' : 'idle';
+  };
 
   function hCount(c, key, type) {
     const v = c && c[key];
@@ -1838,65 +936,122 @@
   }
 
   // facts, not colours: counts exact, pointermove stored sampled
-  function hCountsLine(c, scrollSum, vvText) {
-    const ptr = (type) => ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'].reduce((a, k) => a + hCount(c, k, type), 0);
-    const scroll = scrollSum == null ? `scroll ${hCount(c, 'scroll')}` : `scrollΔ ${scrollSum}`;
-    return `blur ${hCount(c, 'blur')} · focus ${hCount(c, 'focus')} · vis ${hCount(c, 'visibilitychange')} · pen ${ptr('pen')} · touch ${ptr('touch')} · mouse ${ptr('mouse')} · ${scroll}${vvText ? ' · vv ' + vvText : ''}`;
+  function countsLine(c) {
+    const ptr = (type) => POINTER_EVENTS.reduce((a, k) => a + hCount(c, k, type), 0);
+    return `blur ${hCount(c, 'blur')} · focus ${hCount(c, 'focus')} · vis ${hCount(c, 'visibilitychange')} · pen ${ptr('pen')} · touch ${ptr('touch')} · mouse ${ptr('mouse')}`;
   }
 
-  /* ---- H pane (P3) */
+  const readoutHtml = (stats) => { const r = Core.penReadout(stats); return `<span class="probe-mono">${esc(r.es)}</span><span class="probe-mono t-muted" lang="en">${esc(r.en)}</span>`; };
+
+  function trialRowShell(id, title, sub, status) {
+    return `<li class="ds-card probe-h-trial"><span class="probe-h-trial__id">${id}</span>
+      <div><div>${title}</div><div class="probe-h-trial__sub">${sub}</div></div>
+      <div class="probe-h-trial__acts">${statusBadge(status)}${btn('trial-open', 'Abrir', 'Open', { icon: 'play', attrs: `data-tid="${id}"` })}${btn('trial-skip', 'Saltar…', 'Skip…', { variant: 'ghost', attrs: `data-tid="${id}"` })}</div></li>`;
+  }
+
+  const noteBit = (text) => (text ? `<span>${esc(clipText(text, 60))}</span>` : '');
+  const ASK_LABEL = { overlayOpened: ['Overlay se abrió', 'Overlay opened'], passedThrough: ['pasó a la página', 'passed through'], overlayDrew: ['Overlay dibujó', 'Overlay drew'] };
+  const grantedWord = (g) => (g == null ? '—' : g ? biInline('concedida', 'granted') : biInline('denegada', 'refused'));
+
+  function pTrialRow(id) {
+    const d = BILINGUAL.penTrials[id];
+    const t = penTrial(id);
+    const bits = [];
+    if (t.na) bits.push(`<span class="ds-badge">n/a</span>`);
+    for (const q of d.ask) {
+      const a = t.answers[q.key];
+      if (q.text) { if (a) bits.push(`<span class="ds-badge ds-badge--info">${biInline('ruta', 'path')}: ${esc(clipText(a, 40))}</span>`); }
+      else if (a) bits.push(`<span class="ds-badge ds-badge--info">${biInline(ASK_LABEL[q.key][0] + ': ' + answerWord(a).es, ASK_LABEL[q.key][1] + ': ' + answerWord(a).en)}</span>`);
+    }
+    if (id === 'P6' && (t.fullscreenGranted != null || t.displayMode)) bits.push(`<span>${biInline('pantalla completa', 'fullscreen')}: ${grantedWord(t.fullscreenGranted)} · display-mode <span class="probe-mono">${esc(t.displayMode || '—')}</span></span>`);
+    if (id === 'P7' && t.file) bits.push(`<span class="probe-mono">${esc(t.file.mime)} · ${t.file.width || '?'}×${t.file.height || '?'} · ${fmtSize(t.file.byteSize)}</span>`);
+    if (t.stats) bits.push(readoutHtml(t.stats));
+    if (t.truncated) bits.push(`<span class="ds-badge ds-badge--warning">${biInline('truncado', 'truncated')}</span>`);
+    bits.push(noteBit(t.notes));
+    return trialRowShell(id, bi(d.es, d.en), bits.join(''), pStatusOf(id));
+  }
 
   function hTrialRow(id) {
     const m = H_TRIALS[id];
     const t = hTrial(id);
     const w = hWord(t.verdict);
-    const result = t.verdict
-      ? `<span class="ds-badge${t.verdict === 'n/a' ? '' : ' ds-badge--info'}">${biInline(w[0], w[1])}</span>${t.overlayOn ? `<span class="ds-badge ds-badge--warning">${ic('triangle-alert', 'sm')}Overlay ON</span>` : ''}${t.recalled ? `<span class="ds-badge">${biInline('de memoria', 'recalled')}</span>` : ''}${t.truncated ? `<span class="ds-badge ds-badge--warning">${biInline('truncado', 'truncated')}</span>` : ''}`
-      : '';
-    const counts = t.counts ? `<span class="probe-mono">${esc(hCountsLine(t.counts))}</span>` : '';
-    return `<li class="ds-card probe-h-trial"><span class="probe-h-trial__id">${id}</span>
-      <div><div>${bi(`${m.surface} · ${m.es}`, m.en)}</div><div class="probe-h-trial__sub">${result}${counts}${t.notes ? `<span>${esc(t.notes.length > 60 ? t.notes.slice(0, 59) + '…' : t.notes)}</span>` : ''}</div></div>
-      <div class="probe-h-trial__acts">${statusBadge(hStatusOf(t))}${btn('h-open', 'Abrir', 'Open', { icon: 'play', attrs: `data-tid="${id}"` })}${btn('h-skip', 'Saltar…', 'Skip…', { variant: 'ghost', attrs: `data-tid="${id}"` })}</div></li>`;
+    const bits = [];
+    if (t.verdict) {
+      bits.push(`<span class="ds-badge${t.verdict === 'n/a' ? '' : ' ds-badge--info'}">${biInline(w[0], w[1])}</span>`);
+      if (t.overlayOn) bits.push(`<span class="ds-badge ds-badge--warning">${ic('triangle-alert', 'sm')}Overlay ON</span>`);
+      if (t.recalled) bits.push(`<span class="ds-badge">${biInline('de memoria', 'recalled')}</span>`);
+      if (t.truncated) bits.push(`<span class="ds-badge ds-badge--warning">${biInline('truncado', 'truncated')}</span>`);
+    }
+    if (t.view) bits.push(`<span class="probe-mono">${esc(reachText(t.view.reach))}</span>`);
+    if (t.counts && sumCounts(t.counts)) bits.push(`<span class="probe-mono">${esc(countsLine(t.counts))}</span>`);
+    bits.push(noteBit(t.notes));
+    return trialRowShell(id, bi(`${Core.SURFACE_FOR_TRIAL[id]} · ${m.es}`, m.en), bits.join(''), hStatusOf(t));
   }
 
-  function h5Row(r) {
-    const of = store.state.overlayFollow;
-    const a = of.h5[r[0]];
-    const na = r[0] === 'H5f' && of.h5.H5e.answer === 'no';
-    const opts = [['yes', 'sí', 'yes'], ['no', 'no', 'no'], ['unknown', 'no sé', 'unknown']]
-      .map((o) => radio('h5-' + r[0], o[0], a.answer === o[0], na, o[1], o[2], `data-chg="h5-ans" data-id="${r[0]}"`)).join('');
-    return `<div class="probe-h-h5${na ? ' probe-h-h5--na' : ''}"><div>${bi(`${r[0]} · ${r[1]}`, r[2])}${na ? `<span class="probe-note">${biInline('no aplica', 'n/a')}</span>` : ''}</div>
-      <div class="probe-h-opts" role="radiogroup" aria-label="${r[0]}">${opts}</div>
-      <input class="ds-input" type="text" data-chg="h5-note" data-id="${r[0]}" value="${esc(a.note)}" placeholder="${esc(r[3])}"${na ? ' readonly' : ''} autocomplete="off" aria-label="${r[0]} nota / note"></div>`;
+  acts['trial-open'] = (t) => tOpen(t.dataset.tid);
+  acts['trial-skip'] = (t) => {
+    const id = t.dataset.tid;
+    const n = trialName(id);
+    const body = `<p>${biInline(`Saltar ${id}: ${esc(n.es)}`, `Skip ${id}: ${esc(n.en)}`)}</p>
+      <label class="ds-field"><span class="ds-field__label"><span lang="es">Motivo (obligatorio)</span><span class="en" lang="en">Reason (required)</span></span><textarea class="ds-input" id="trial-skip-reason" rows="3" placeholder="no pude hacerlo / could not do it"></textarea>
+        <span class="ds-field__error" id="trial-skip-error" hidden>${ic('circle-alert', 'sm')}<span>Escribe un motivo. / Write a reason.</span></span></label>`;
+    const foot = `${btn('modal-close', 'Cancelar', 'Cancel', { variant: 'ghost' })}${btn('trial-skip-confirm', 'Marcar n/a', 'Mark n/a', { attrs: `data-tid="${id}"` })}`;
+    openModal(dialogShell('Saltar ensayo', 'Skip trial', body, foot), { focus: '#trial-skip-reason' });
+  };
+  // n/a keeps what was recorded; only the result changes.
+  acts['trial-skip-confirm'] = (t) => {
+    const id = t.dataset.tid;
+    const reason = (document.getElementById('trial-skip-reason').value || '').trim();
+    if (!reason) { document.getElementById('trial-skip-error').hidden = false; return; }
+    if (isH(id)) store.setHTrial(id, Object.assign({}, hTrial(id), { verdict: 'n/a', notes: reason }));
+    else store.setPenTrial(id, Object.assign({}, penTrial(id), { na: true, notes: reason }));
+    say(`${id}: n/a — ${reason}`, `${id}: n/a — ${reason}`);
+    closeModal(true);
+    afterChange();
+  };
+
+  /* ------------------------------------------------------------------ P: pen path (spec v2 §Add) */
+
+  function lastPenTrial() {
+    let best = null;
+    for (const id of Core.P_IDS) {
+      const t = penTrial(id);
+      if (t.recordedAt && t.stats && (!best || t.recordedAt > penTrial(best).recordedAt)) best = id;
+    }
+    return best;
   }
 
-  function hMechanismHtml() {
-    const of = store.state.overlayFollow;
-    const mech = Core.computeOverlayMechanism(of.trials);
-    const known = ['follows', 'stays', 'partial'];
-    const basis = ['H1a', 'H1b', 'H3'].map((id) => { const t = of.trials[id]; const w = t && Core.isHTrialTerminal(t) ? hWord(t.verdict) : null; return `${id} ${w ? w[0] + ' / ' + w[1] : '—'}`; }).join(' · ');
-    const missing = ['H1a', 'H1b', 'H3'].filter((id) => !known.includes(of.trials[id].verdict));
-    const h2 = of.trials.H2;
-    const h2w = h2 && Core.isHTrialTerminal(h2) ? hWord(h2.verdict) : null;
-    const sigs = Core.computeOverlaySignals(of.taps, hTimelines());
-    const kinds = Array.from(new Set(sigs.reduce((acc, s) => acc.concat(s.events.map((e) => e.kind)), [])));
-    const gx = store.state.host.classification === 'gx-android';
-    return `<div class="probe-h-mech" role="status">
-        <div class="probe-h-mech__line">${biInline('Mecanismo', 'Mechanism')}: <span class="probe-h-mech__val">${mech}</span></div>
-        <div class="probe-h-mech__line">${biInline('Basado en', 'Based on')}: ${esc(basis)} · GX: ${gx ? 'sí / yes' : 'no'}</div>
-        ${mech === 'inconclusive' ? `<div class="probe-h-mech__line">${biInline('falta', 'missing')}: ${missing.join(' ')}</div>` : ''}
-        <div class="probe-h-mech__line">${biInline('Zoom (H2): refina solo el zoom', 'Zoom (H2): refines zoom only')}: ${h2w ? esc(h2w[0] + ' / ' + h2w[1]) : '—'}</div>
-        <div class="probe-h-mech__line">${biInline('Señales de página cerca de «Overlay abierto»', 'Page signals near “Overlay is open”')}: ${of.taps.length ? `${kinds.length ? esc(kinds.join(', ')) : biInline('ninguna', 'none')} (${of.taps.length} taps)` : biInline('ninguna', 'none')}</div>
-        <div class="probe-h-mech__line">${biInline('H completo', 'H complete')}: ${Core.isHComplete(store.state) ? 'sí / yes' : 'no'} · ${biInline('No cambia evidence.complete', 'Does not change evidence.complete')}</div>
-      </div>`;
+  PANES.P = {
+    html() {
+      const last = lastPenTrial();
+      const readout = last
+        ? `<div class="probe-block probe-block--tinted" role="status"><h3 class="probe-block__title">${biInline('Lectura', 'Readout')} · ${last}</h3><p class="probe-note">${readoutHtml(penTrial(last).stats)}</p></div>`
+        : '';
+      return `<p class="probe-lead"><span lang="es">Cada ensayo abre un panel a pantalla completa y graba lo que llega a la página. Esta página no dibuja nada: cualquier tinta que veas es de Overlay.</span><span class="en" lang="en">Each trial opens a full-screen pad and records what reaches the page. This page draws nothing: any ink you see is Overlay’s.</span></p>
+        ${readout}
+        <h3 class="probe-block__title">${biInline('Obligatorios', 'Required')} <span class="ds-badge">${pReqDone()}/5</span></h3>
+        <ul class="probe-h-trials" role="list">${Core.P_REQUIRED.map(pTrialRow).join('')}</ul>
+        <p class="probe-h-rule t-caption">${biInline('Si hay tiempo', 'If time')}</p>
+        <ul class="probe-h-trials" role="list">${Core.P_OPTIONAL.map(pTrialRow).join('')}</ul>`;
+    }
+  };
+
+  /* ------------------------------------------------------------------ H: H3 retest, H3b, H5g, H6 */
+
+  function h5gRow() {
+    const a = store.state.overlayFollow.h5g;
+    const opts = Core.ANSWERS.map((v) => radio('h5g', v, a.answer === v, false, answerWord(v).es, answerWord(v).en, 'data-chg="h5g-ans"')).join('');
+    return `<div class="probe-h-h5"><div>${bi('H5g · ¿Ajustes de GX tiene una opción de lápiz / Overlay automático?', 'Does GX Settings have a pen-pickup / Overlay auto-launch setting?')}</div>
+      <div class="probe-h-opts" role="radiogroup" aria-label="H5g">${opts}</div>
+      <input class="ds-input" type="text" data-chg="h5g-note" value="${esc(a.note)}" placeholder="ruta de ajustes y valores / settings path and values" autocomplete="off" aria-label="H5g ruta / path"></div>`;
   }
 
-  const h6Files = () => { const p = sc('H6').payload; return p && Array.isArray(p.files) ? p.files : []; };
+  const h6 = () => store.state.overlayFollow.h6;
 
   function hShareHtml() {
     const installed = window.matchMedia('(display-mode: standalone)').matches;
-    const files = h6Files();
-    const s = sc('H6');
+    const s = h6();
+    const files = s.files;
     const a = sc('A').payload;
     const vp = a && a.viewport ? `${a.viewport.width}×${a.viewport.height}` : `${window.innerWidth}×${window.innerHeight}`;
     let body;
@@ -1910,80 +1065,48 @@
     } else if (s.status === 'na') {
       body = `<p class="probe-note">n/a — ${esc(s.notes)}</p>`;
     } else if (!installed) {
-      body = `<p class="probe-note"><span lang="es">Instala la sonda: menú ⋮ de Chrome → Instalar aplicación.</span><span class="en" lang="en">Install the probe: Chrome ⋮ menu → Install app.</span></p>${hLive.install ? `<div class="probe-row">${btn('h6-install', 'Instalar', 'Install', { icon: 'download' })}</div>` : ''}`;
+      body = `<p class="probe-note"><span lang="es">Instala la sonda: menú ⋮ de Chrome → Instalar aplicación.</span><span class="en" lang="en">Install the probe: Chrome ⋮ menu → Install app.</span></p>${tLive.install ? `<div class="probe-row">${btn('h6-install', 'Instalar', 'Install', { icon: 'download' })}</div>` : ''}`;
     } else {
       body = `<p class="probe-note"><span lang="es">Abre Overlay, escribe, y elige Compartir → Sonda.</span><span class="en" lang="en">Open Overlay, write, then choose Share → Probe.</span></p>
         <div class="probe-row">${btn('h6-na-toggle', 'No llegó nada · n/a…', 'Nothing arrived · n/a…', { variant: 'ghost' })}</div>
-        ${hLive.h6Na ? `<div class="probe-block">${field(['Motivo (obligatorio)', 'Reason (required)'], '', '<input class="ds-input" type="text" id="h6-na-reason" autocomplete="off">')}<div class="probe-row">${btn('h6-na-confirm', 'Marcar n/a', 'Mark n/a')}</div></div>` : ''}`;
+        ${tLive.h6Na ? `<div class="probe-block">${field(['Motivo (obligatorio)', 'Reason (required)'], '', '<input class="ds-input" type="text" id="h6-na-reason" autocomplete="off">')}<div class="probe-row">${btn('h6-na-confirm', 'Marcar n/a', 'Mark n/a')}</div></div>` : ''}`;
     }
-    return `<div class="probe-block"><p class="probe-h-rule t-caption">${biInline('Si hay tiempo', 'If time')}</p>
-      <h3 class="probe-block__title">H6 · ${biInline('Compartir → sonda', 'Share → probe')}</h3>${body}</div>`;
+    return `<div class="probe-block"><h3 class="probe-block__title">H6 · ${biInline('Compartir desde Overlay → sonda', 'Share from Overlay → probe')} ${statusBadge(s.status)}</h3>${body}</div>`;
   }
 
   PANES.H = {
     html() {
-      const of = store.state.overlayFollow;
-      const v = of.trials.H1a.variant || {};
-      const variantOpts = [['follows', 'sigue', 'follows'], ['stays', 'se queda', 'stays'], ['partial', 'parcial', 'partial']]
-        .map((o) => radio('hvar', o[0], v.verdict === o[0], false, o[1], o[2], 'data-chg="h-variant-verdict"')).join('');
-      const chips = H4_CHIPS.map((c) => `<button type="button" class="ds-chip" data-act="h4-chip" data-text="${esc(c[0])}">${esc(c[0])}</button>`).join('');
-      return `<p class="probe-lead"><span lang="es">Antes: Overlay ON, lápiz de bandeja. Marca con el lápiz y mueve el contenido con el dedo. Esta página no dibuja: cualquier marca es de Overlay.</span><span class="en" lang="en">Before: Overlay ON, tray pen. Write a mark with the pen, then move the content with a finger. This page draws nothing: any mark is Overlay’s.</span></p>
-        <h3 class="probe-block__title">${biInline('Ensayos', 'Trials')} <span class="ds-badge">${hDoneCount()}/3</span></h3>
+      const done = Core.H_IDS.filter((id) => Core.isHTrialTerminal(hTrial(id))).length;
+      return `<p class="probe-lead"><span lang="es">Opcional. Overlay ON y lápiz de bandeja: marca junto a la fila 08 y mueve el contenido con el dedo. Esta página no dibuja: cualquier marca es de Overlay.</span><span class="en" lang="en">Optional. Overlay ON and the tray pen: mark beside row 08, then move the content with a finger. This page draws nothing: any mark is Overlay’s.</span></p>
+        <h3 class="probe-block__title">${biInline('Ensayos', 'Trials')} <span class="ds-badge">${done}/2</span></h3>
         <ul class="probe-h-trials" role="list">${Core.H_IDS.map(hTrialRow).join('')}</ul>
-        <div class="probe-block"><h3 class="probe-block__title">${biInline('Otra web larga en Chrome (opcional)', 'Any long site in Chrome (optional)')}</h3>
-          ${field(['Sitio', 'Site'], '', `<input class="ds-input" type="text" data-chg="h-variant-site" value="${esc(v.site || '')}" autocomplete="off">`)}
-          <div class="probe-opts" role="radiogroup">${variantOpts}</div></div>
-        <div class="probe-block"><h3 class="probe-block__title">H4 · ${biInline('Respuestas', 'Answers')}</h3>
-          <label class="ds-field"><span class="ds-field__label"><span lang="es">¿Qué app del tablero mantuvo la tinta sobre un PDF/imagen? ¿Cómo se abrió el archivo? ¿Siguió al desplazar, al zoom, o a ambos?</span><span class="en" lang="en">Which board app kept ink on a PDF/image? How was the file opened? Did it follow scroll, zoom, or both?</span></span><textarea class="ds-input" rows="3" data-chg="h4-text">${esc(of.h4)}</textarea></label>
-          <div class="probe-opts">${chips}</div></div>
-        <div class="probe-block"><h3 class="probe-block__title">H5 · ${biInline('Ciclo de vida de Overlay', 'Overlay lifecycle')}</h3>${H5_ROWS.map(h5Row).join('')}</div>
-        ${hShareHtml()}
-        ${hMechanismHtml()}`;
+        <div class="probe-block"><h3 class="probe-block__title">H5g · ${biInline('Ajuste del lápiz', 'Pen setting')}</h3>${h5gRow()}</div>
+        ${hShareHtml()}`;
     }
   };
 
-  acts['h4-text'] = (t) => store.setH4(t.value);
-  acts['h4-chip'] = (t) => { const cur = store.state.overlayFollow.h4; store.setH4(cur ? cur + ' · ' + t.dataset.text : t.dataset.text); renderPane(true); };
-  acts['h5-ans'] = (t) => { const id = t.dataset.id; store.setH5(id, t.value, store.state.overlayFollow.h5[id].note); say(`${id}: ${t.value}`, `${id}: ${t.value}`); afterChange(); };
-  acts['h5-note'] = (t) => store.setH5Note(t.dataset.id, t.value);
-  acts['h-variant-site'] = (t) => { const v = hTrial('H1a').variant || {}; store.setHVariant(t.value, v.verdict); };
-  acts['h-variant-verdict'] = (t) => { const v = hTrial('H1a').variant || {}; store.setHVariant(v.site || '', t.value); };
-  acts['h-skip'] = (t) => {
-    const id = t.dataset.tid;
-    const body = `<p>${biInline(`Saltar ${id}: ${esc(H_TRIALS[id].es)}`, `Skip ${id}: ${esc(H_TRIALS[id].en)}`)}</p>
-      <label class="ds-field"><span class="ds-field__label"><span lang="es">Motivo (obligatorio)</span><span class="en" lang="en">Reason (required)</span></span><textarea class="ds-input" id="h-skip-reason" rows="3" placeholder="no se abrió Overlay / Overlay did not open"></textarea>
-        <span class="ds-field__error" id="h-skip-error" hidden>${ic('circle-alert', 'sm')}<span>Escribe un motivo. / Write a reason.</span></span></label>`;
-    const foot = `${btn('modal-close', 'Cancelar', 'Cancel', { variant: 'ghost' })}${btn('h-skip-confirm', 'Marcar n/a', 'Mark n/a', { attrs: `data-tid="${id}"` })}`;
-    openModal(dialogShell('Saltar ensayo', 'Skip trial', body, foot), { focus: '#h-skip-reason' });
-  };
-  acts['h-skip-confirm'] = (t) => {
-    const reason = (document.getElementById('h-skip-reason').value || '').trim();
-    if (!reason) { document.getElementById('h-skip-error').hidden = false; return; }
-    store.setHTrial(t.dataset.tid, { verdict: 'n/a', overlayOn: false, notes: reason, timeline: [], truncated: false, recalled: false });
-    say(`${t.dataset.tid}: n/a — ${reason}`, `${t.dataset.tid}: n/a — ${reason}`);
-    closeModal(true);
-    afterChange();
-  };
-  acts['h6-na-toggle'] = () => { hLive.h6Na = !hLive.h6Na; renderPane(true); };
+  acts['h5g-ans'] = (t) => { store.setH5g(t.value, store.state.overlayFollow.h5g.note); say(`H5g: ${t.value}`, `H5g: ${t.value}`); afterChange(); };
+  acts['h5g-note'] = (t) => store.setH5gNote(t.value);
+  acts['h6-na-toggle'] = () => { tLive.h6Na = !tLive.h6Na; renderPane(true); };
   acts['h6-na-confirm'] = () => {
     const reason = (document.getElementById('h6-na-reason').value || '').trim();
     if (!reason) { document.getElementById('h6-na-reason').setAttribute('aria-invalid', 'true'); return; }
-    store.setScenarioResult('H6', 'na', null, reason);
-    hLive.h6Na = false;
+    store.setH6({ status: 'na', notes: reason });
+    tLive.h6Na = false;
     say(`H6: n/a — ${reason}`, `H6: n/a — ${reason}`);
     afterChange();
   };
   acts['h6-install'] = async () => {
-    const prompt = hLive.install;
+    const prompt = tLive.install;
     if (!prompt) return;
-    hLive.install = null;
+    tLive.install = null;
     try { await prompt.prompt(); } catch (_) { /* dismissed */ }
     if (activeId === 'H') renderPane(true);
   };
-  acts['h-open'] = (t) => hOpen(t.dataset.tid);
 
   /* ---- received share (H6): the installed PWA window gets a redirect with metadata only; the file is already gone */
 
+  const SHARE_KEY = 'smart-board-probe:share';
   let pendingShare = [];
 
   function readShareList() {
@@ -2000,10 +1123,10 @@
     if (!packed) return;
     let rec;
     try {
-      const meta = JSON.parse(atob(packed.replace(/-/g, '+').replace(/_/g, '/')));
-      rec = meta && meta.error
+      const m = JSON.parse(atob(packed.replace(/-/g, '+').replace(/_/g, '/')));
+      rec = m && m.error
         ? { error: 'unreadable', at: new Date().toISOString() }
-        : { mime: String(meta.mime || '').slice(0, 60), byteSize: Number(meta.byteSize) || 0, width: meta.width == null ? null : Number(meta.width), height: meta.height == null ? null : Number(meta.height), hasAlpha: typeof meta.hasAlpha === 'boolean' ? meta.hasAlpha : null, at: new Date().toISOString() };
+        : { mime: String(m.mime || '').slice(0, 60), byteSize: Number(m.byteSize) || 0, width: m.width == null ? null : Number(m.width), height: m.height == null ? null : Number(m.height), hasAlpha: typeof m.hasAlpha === 'boolean' ? m.hasAlpha : null, at: new Date().toISOString() };
     } catch (_) {
       rec = { error: 'unreadable', at: new Date().toISOString() };
     }
@@ -2018,18 +1141,16 @@
     const what = last.error
       ? ['No se pudo leer el archivo recibido', 'The received file could not be read']
       : [`Archivo recibido: ${esc(last.mime)} ${last.width ? last.width + '×' + last.height : ''} · ${fmtSize(last.byteSize)}`, `File received: ${esc(last.mime)} ${last.width ? last.width + '×' + last.height : ''} · ${fmtSize(last.byteSize)}`];
-    const canRestore = pendingRestore && !pendingRestore.error;
+    const canRestore = pendingRestore && pendingRestore.state;
     el.shareBanner.hidden = false;
     el.shareBanner.innerHTML = `<div class="ds-banner" role="status">${ic('image', 'lg')}<div class="ds-banner__text"><span lang="es">${what[0]}</span><span class="ds-banner__en" lang="en">${what[1]}</span></div><div class="probe-banner-actions">${canRestore ? btn('share-restore', 'Restaurar visita y añadir a H6', 'Restore the visit and add to H6', { variant: 'secondary' }) : ''}${btn('share-add', canRestore ? 'Añadir a visita vacía' : 'Añadir a la visita', canRestore ? 'Add to an empty visit' : 'Add to the visit', { variant: 'secondary' })}${btn('share-ignore', 'Ignorar', 'Ignore', { variant: 'secondary' })}</div></div>`;
   }
 
   // H6 never persists the file: only metadata is appended, and a restore never overwrites H state.
   function h6Append(list) {
-    const p = Object.assign({ files: [] }, sc('H6').payload);
-    p.files = (p.files || []).concat(list.map((r) => { const o = Object.assign({}, r); o.receivedAt = o.at; delete o.at; return o; }));
-    const ok = p.files.some((f) => !f.error);
-    sc('H6').notes = ok ? '' : 'No se pudo leer el archivo / the file could not be read';
-    store.setScenarioResult('H6', ok ? 'pass' : 'na', p);
+    const files = h6().files.concat(list.map((r) => { const o = Object.assign({}, r); o.receivedAt = o.at; delete o.at; return o; }));
+    const ok = files.some((f) => !f.error);
+    store.setH6({ files, status: ok ? 'pass' : 'na', notes: ok ? '' : 'No se pudo leer el archivo / the file could not be read' });
     say(`H6: ${list.length} archivo(s) recibido(s) (solo metadatos)`, `H6: ${list.length} file(s) received (metadata only)`);
   }
   function clearShare() { pendingShare = []; saveShareList([]); renderShareBanner(); }
@@ -2064,14 +1185,25 @@
   }
   acts['writer-take'] = () => { store.storage = ls; store.persist(); claimWriter(); say('Esta ventana vuelve a guardar la visita', 'This window saves the visit again'); };
 
-  /* ---- P7: surface takeover (page mode on <body>), the three surfaces and the trial dock */
+  /* ------------------------------------------------------------------ trial takeover: surfaces (S-pad, S-xform, S-canvas) + dock */
 
-  const hRowH = () => (window.matchMedia('(max-width: 799px)').matches ? 56 : 72);
+  const tLive = {
+    open: null, kind: null, spec: null, draft: null, recorder: null, recorderError: false, running: false, t0: 0, elapsed: 0, timerId: 0,
+    side: 'right', sheet: 'peek', err: null, saved: false, still: false, summary: null, tapTimes: [], recOffs: [], offs: [],
+    paneScroll: 0, xf: { scale: 1, tx: 0, ty: 0 }, drag: { x: 0, y: 0, reach: 0 }, install: null, h6Na: false, ro: null, raf: 0
+  };
+
+  const rowH = () => (window.matchMedia('(max-width: 799px)').matches ? 56 : 72);
+  const rowCount = (spec) => Math.max(spec.rows, Math.ceil((6 * window.innerHeight) / rowH()));
+  const signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(Math.round(n));
+  function reachText(reach) {
+    const r = Math.round(reach || 0);
+    return `máx. ${r} px en una dirección / max ${r} px one way${r >= 400 ? ' ✓' : ''}`;
+  }
 
   function hRowsHtml(spec) {
-    const count = Math.max(spec.rows, Math.ceil((6 * window.innerHeight) / hRowH()));
     let out = '';
-    for (let n = 1; n <= count; n++) {
+    for (let n = 1, count = rowCount(spec); n <= count; n++) {
       const num = String(n).padStart(3, '0');
       const cls = `probe-h-row${n % 5 === 0 ? ' probe-h-row--5' : ''}${n === spec.targetRow ? ' probe-h-row--target' : ''}`;
       const label = n % 20 === 0 ? `<span class="probe-h-band">═══ ${num} ═══</span>` : `<span class="probe-h-num">${num}</span>`;
@@ -2082,12 +1214,16 @@
     return out;
   }
 
-  // The surfaces draw nothing: no canvas, no ink handler. Any mark on screen is Overlay's (AC18).
-  function hSurfaceHtml(spec) {
-    const rows = hRowsHtml(spec);
-    if (spec.id === 'S-doc') return `<div class="probe-h-surf probe-h-surf--doc" id="h-surf">${rows}</div>`;
-    if (spec.id === 'S-box') return `<div class="probe-h-surf probe-h-surf--box" id="h-surf"><span class="probe-h-boxlabel">caja / box</span><div class="probe-h-box" id="h-box">${rows}</div></div>`;
-    return `<div class="probe-h-surf probe-h-surf--xform" id="h-surf"><div class="probe-h-xview" id="h-xview"><div class="probe-h-xrows" id="h-xrows">${rows}</div></div>
+  // No surface draws ink: no ink handler anywhere. The pad is blank; S-xform and S-canvas only show the numbered rows.
+  function surfaceHtml(spec) {
+    if (spec.id === 'S-pad') {
+      return `<div class="probe-h-surf probe-h-surf--pad" id="h-surf" role="application" aria-label="Panel de escritura / Writing pad">
+        <p class="probe-p-padlabel"><span lang="es">Escribe aquí</span><span lang="en">Write here</span><small lang="es">La página no dibuja: la tinta que veas es de Overlay.</small><small lang="en">The page draws nothing: any ink you see is Overlay’s.</small></p></div>`;
+    }
+    if (spec.id === 'S-canvas') {
+      return `<div class="probe-h-surf probe-h-surf--canvas" id="h-surf"><canvas class="probe-h-canvas" id="h-canvas" role="img" aria-label="Filas numeradas en un lienzo / Numbered rows on a canvas"></canvas></div>`;
+    }
+    return `<div class="probe-h-surf probe-h-surf--xform" id="h-surf"><div class="probe-h-xview" id="h-xview"><div class="probe-h-xrows" id="h-xrows">${hRowsHtml(spec)}</div></div>
       <div class="probe-h-xui" role="group" aria-label="Zoom">
         <button type="button" class="ds-iconbtn ds-iconbtn--board" data-act="h-xz" data-delta="-0.25" aria-label="Alejar / Zoom out">${ic('minus', 'xl')}</button>
         <span class="probe-h-xzoom" id="h-xzoom" role="status">100%</span>
@@ -2097,107 +1233,283 @@
       </div></div>`;
   }
 
-  function hXformApply() {
+  /* ---- S-xform (H3): the rows move with a CSS transform */
+
+  function xformApply() {
     const rows = document.getElementById('h-xrows');
     if (!rows) return;
-    const v = hLive.xf;
+    const v = tLive.xf;
     rows.style.transform = `translate(${v.tx}px, ${v.ty}px) scale(${v.scale})`;
     setText('h-xzoom', Math.round(v.scale * 100) + '%');
   }
-  function hXformScale(next) {
+  function xformScale(next) {
     const view = document.getElementById('h-xview');
     if (!view) return;
-    const v = hLive.xf;
+    const v = tLive.xf;
     const s = Math.min(4, Math.max(0.25, Number(next.toFixed(2))));
     const cx = view.clientWidth / 2;
     const cy = view.clientHeight / 2;
     const px = (cx - v.tx) / v.scale;
     const py = (cy - v.ty) / v.scale;
     v.scale = s; v.tx = cx - px * s; v.ty = cy - py * s;
-    hXformApply();
+    xformApply();
+    recordView();
   }
-  acts['h-xz'] = (t) => hXformScale(hLive.xf.scale + Number(t.dataset.delta));
-  acts['h-x150'] = () => hXformScale(1.5);
-  acts['h-xreset'] = () => { hLive.xf = { scale: 1, tx: 0, ty: 0 }; hXformApply(); };
+  acts['h-xz'] = (t) => xformScale(tLive.xf.scale + Number(t.dataset.delta));
+  acts['h-x150'] = () => xformScale(1.5);
+  acts['h-xreset'] = () => { tLive.xf = { scale: 1, tx: 0, ty: 0 }; xformApply(); recordView(); };
 
-  const hTimerText = () => { const s = Math.floor((hLive.running ? Date.now() - hLive.t0 : hLive.elapsed) / 1000); return `${Math.floor(s / 60)}:${pad2(s % 60)}`; };
+  /* ---- S-canvas (H3b): the same rows painted on a <canvas>, repainted on drag. The canvas element never moves. */
 
-  function hLiveLine() {
-    const snap = hLive.recorder ? hLive.recorder.snapshot() : { counts: {} };
+  function canvasFit() {
+    const canvas = document.getElementById('h-canvas');
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.max(1, Math.round(canvas.clientWidth * dpr));
+    canvas.height = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    canvasDraw();
+  }
+
+  function canvasDraw() {
+    const canvas = document.getElementById('h-canvas');
+    if (!canvas || !tLive.spec) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.width / dpr;
+    const h = canvas.height / dpr;
+    const ctx = canvas.getContext('2d');
+    const rh = rowH();
+    const { tx, ty } = tLive.xf;
+    const mono = tok('--probe-font-mono');
+    const sans = tok('--font-sans');
+    const ink = tok('--color-ink');
+    const line = tok('--border-strong');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = tok('--color-paper');
+    ctx.fillRect(0, 0, w, h);
+    ctx.translate(tx, ty);
+    const total = rowCount(tLive.spec);
+    const first = Math.max(1, Math.floor(-ty / rh));
+    const last = Math.min(total, Math.ceil((h - ty) / rh) + 1);
+    ctx.textBaseline = 'middle';
+    for (let n = first; n <= last; n++) {
+      const y = (n - 1) * rh;
+      const mid = y + rh / 2;
+      const num = String(n).padStart(3, '0');
+      if (n % 20 === 0) {
+        ctx.fillStyle = tok('--color-yellow-pale');
+        ctx.fillRect(0, y, w, rh);
+        ctx.fillStyle = ink;
+        ctx.font = `bold ${Math.round(rh * 0.5)}px ${mono}`;
+        ctx.textAlign = 'center';
+        ctx.fillText(`═══ ${num} ═══`, w / 2, mid);
+      }
+      ctx.fillStyle = tok('--text-muted');
+      ctx.font = `${Math.round(rh * 0.33)}px ${mono}`;
+      ctx.textAlign = 'right';
+      ctx.fillText(num, 68, mid);
+      ctx.strokeStyle = line;
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(76, y); ctx.lineTo(76, y + rh); ctx.stroke();
+      if (n % 20 !== 0) {
+        ctx.fillStyle = ink;
+        ctx.font = `bold ${Math.round(rh * 0.5)}px ${mono}`;
+        ctx.textAlign = 'left';
+        ctx.fillText(num, 92, mid);
+      }
+      if (n === 1) {
+        ctx.font = `bold ${Math.round(rh * 0.4)}px ${mono}`;
+        ctx.textAlign = 'left';
+        ctx.fillText('▲ START', 230, mid);
+        ctx.fillText('+', 4, y + rh * 0.3);
+      }
+      if (n === tLive.spec.targetRow) {
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.ellipse(305, mid, 55, 28, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.font = `bold ${Math.round(rh * 0.45)}px ${sans}`;
+        ctx.textAlign = 'left';
+        ctx.fillText('ESCRIBE AQUÍ / WRITE HERE ◀', 390, mid);
+      }
+      ctx.strokeStyle = n % 5 === 0 ? ink : line;
+      ctx.lineWidth = n % 5 === 0 ? 4 : 2;
+      ctx.beginPath(); ctx.moveTo(0, y + rh); ctx.lineTo(w, y + rh); ctx.stroke();
+    }
+  }
+
+  const canvasRedraw = () => {
+    if (tLive.raf) return;
+    tLive.raf = requestAnimationFrame(() => { tLive.raf = 0; canvasDraw(); });
+  };
+
+  // H3 / H3b: the net view offset and the longest one-way drag go into the timeline and the trial.
+  function recordView() {
+    setText('h-delta', deltaText());
+    if (tLive.running && tLive.recorder) {
+      const v = tLive.xf;
+      tLive.recorder.add({ kind: 'view', t: Date.now(), tx: Math.round(v.tx), ty: Math.round(v.ty), scale: v.scale, reach: Math.round(tLive.drag.reach) });
+    }
+  }
+  const deltaText = () => `Δx ${signed(tLive.xf.tx)} px · Δy ${signed(tLive.xf.ty)} px · ${reachText(tLive.drag.reach)}`;
+
+  function bindSurface() {
+    const on = (t, type, fn, o) => { t.addEventListener(type, fn, o); tLive.offs.push(() => t.removeEventListener(type, fn, o)); };
+    if (window.visualViewport) { on(window.visualViewport, 'resize', dockTrack); on(window.visualViewport, 'scroll', dockTrack); }
+    const surf = document.getElementById('h-surf');
+    // a long press or palm must not open a menu or select text over the pad
+    on(surf, 'contextmenu', (e) => e.preventDefault());
+    const drag = document.getElementById('h-xview') || document.getElementById('h-canvas');
+    if (!drag) return;
+    const repaint = drag.id === 'h-canvas' ? canvasRedraw : xformApply;
+    let last = null;
+    on(drag, 'pointerdown', (e) => { drag.setPointerCapture(e.pointerId); last = { id: e.pointerId, x: e.clientX, y: e.clientY }; });
+    on(drag, 'pointermove', (e) => {
+      if (!last || e.pointerId !== last.id) return;
+      const dx = e.clientX - last.x;
+      const dy = e.clientY - last.y;
+      tLive.xf.tx += dx;
+      tLive.xf.ty += dy;
+      tLive.drag.x += dx;
+      tLive.drag.y += dy;
+      tLive.drag.reach = Math.max(tLive.drag.reach, Math.abs(tLive.drag.x), Math.abs(tLive.drag.y));
+      last.x = e.clientX;
+      last.y = e.clientY;
+      repaint();
+      setText('h-delta', deltaText());
+    });
+    const end = (e) => { if (last && e.pointerId === last.id) { last = null; recordView(); } };
+    on(drag, 'pointerup', end);
+    on(drag, 'pointercancel', end);
+    if (drag.id === 'h-xview') on(drag, 'wheel', (e) => { e.preventDefault(); xformScale(tLive.xf.scale * (e.deltaY < 0 ? 1.1 : 1 / 1.1)); }, { passive: false });
+    if (drag.id === 'h-canvas') {
+      tLive.ro = new ResizeObserver(canvasFit);
+      tLive.ro.observe(drag);
+      tLive.offs.push(() => { if (tLive.ro) tLive.ro.disconnect(); tLive.ro = null; });
+      canvasFit();
+    }
+  }
+
+  /* ---- the dock (shared by P and H) */
+
+  const timerText = () => { const s = Math.floor((tLive.running ? Date.now() - tLive.t0 : tLive.elapsed) / 1000); return `${Math.floor(s / 60)}:${pad2(s % 60)}`; };
+
+  function liveLine() {
+    const snap = tLive.recorder ? tLive.recorder.snapshot() : { counts: {} };
     const vv = window.visualViewport;
-    return hCountsLine(snap.counts, hLive.live.scroll, vv ? vv.scale.toFixed(2) : 'n/a');
+    const base = countsLine(snap.counts) + (vv ? ` · vv ${vv.scale.toFixed(2)}` : '');
+    return snap.stats ? `${base}\n${Core.penReadout(snap.stats).en}` : base;
   }
 
-  function hSummaryHtml(snap) {
-    const total = sumCounts(snap.counts);
+  function summaryHtml(snap) {
     const e = snap.entries;
     const clock = (t) => { const d = new Date(t); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; };
-    const sigs = Core.computeOverlaySignals(hLive.tapTimes, e);
+    const sigs = Core.computeOverlaySignals(tLive.tapTimes, e);
     const kinds = Array.from(new Set(sigs.reduce((acc, s) => acc.concat(s.events.map((x) => x.kind)), [])));
     return `<div class="probe-h-sum">
-        <p class="probe-mono">${esc(hCountsLine(snap.counts, hLive.live.scroll, `${hLive.live.vvMin.toFixed(2)}–${hLive.live.vvMax.toFixed(2)}`))}</p>
+        <p class="probe-mono">${esc(countsLine(snap.counts))}</p>
+        ${snap.stats ? `<p>${readoutHtml(snap.stats)}</p>` : ''}
         <p class="probe-mono">${e.length ? `${clock(e[0].t)} → ${clock(e[e.length - 1].t)} · ` : ''}${e.length} ${biInline('entradas (pointermove muestreado)', 'entries (pointermove sampled)')}</p>
-        <p>${hLive.tapTimes.length} × ${biInline('Overlay abierto ahora', 'Overlay is open now')} · ${biInline('señales', 'signals')}: ${kinds.length ? esc(kinds.join(', ')) : biInline('ninguna', 'none')}</p>
+        <p>${tLive.tapTimes.length} × ${biInline('Overlay abierto ahora', 'Overlay is open now')} · ${biInline('señales', 'signals')}: ${kinds.length ? esc(kinds.join(', ')) : biInline('ninguna', 'none')}</p>
         ${snap.truncated ? `<p class="probe-h-warnline">2000/2000 — ${biInline('se descartan los siguientes', 'further entries dropped')}</p>` : ''}
-        ${total === 0 ? `<p><strong>${biInline('0 también es dato', '0 is data too')}</strong></p>` : ''}
+        ${sumCounts(snap.counts) === 0 ? `<p><strong>${biInline('0 también es dato', '0 is data too')}</strong></p>` : ''}
       </div>`;
   }
 
-  function hDockHtml() {
-    const d = hLive.draft;
-    const tid = hLive.open;
-    const m = H_TRIALS[tid];
+  function hVerdictHtml() {
+    const d = tLive.draft;
     const locked = !d.overlayOn;
     const naOk = d.overlayOn || (d.notes || '').trim().length > 0;
-    const radios = Core.H_VERDICTS[tid].map((v) => {
+    const radios = Core.H_VERDICTS[tLive.open].map((v) => {
       const w = hWord(v);
       return radio('hv', v, d.verdict === v, v === 'n/a' ? !naOk : locked, w[0], w[1], `data-chg="h-verdict" data-fk="hv-${v}" aria-describedby="h-reason"`);
     }).join('');
-    const running = hLive.running;
-    return `<aside class="probe-h-dock" id="h-dock" role="region" aria-label="Panel del ensayo / Trial panel" data-side="${hLive.side}" data-sheet="${hLive.sheet}" data-running="${running}">
-      <div class="probe-h-dock__head"><h2 class="probe-h-dock__title">${tid} · ${hLive.spec.id}<small>${esc(m.es)} / ${esc(m.en)}</small></h2>
-        <button type="button" class="ds-iconbtn probe-h-sheetbtn" data-act="h-sheet" aria-label="Más controles / More controls" aria-expanded="${hLive.sheet === 'full'}">${ic('maximize', 'lg')}</button></div>
+    return `<fieldset class="probe-h-verdict"><legend>${biInline('Veredicto', 'Verdict')}</legend><div class="probe-h-rads" role="radiogroup">${radios}</div>
+      <p class="probe-h-reason" id="h-reason">${locked ? biInline('Marca «Overlay estaba ON» para elegir', 'Tick “Overlay was ON” to choose') : ''}</p></fieldset>`;
+  }
+
+  function pQuestionsHtml() {
+    const d = tLive.draft;
+    const def = BILINGUAL.penTrials[tLive.open];
+    if (!def.ask.length) return `<p class="probe-h-reason">${biInline('P4 queda hecho con ≥ 1 evento grabado (o n/a con motivo).', 'P4 is done once ≥ 1 event is recorded (or n/a with a reason).')}</p>`;
+    return def.ask.map((q) => {
+      if (q.text) return field([q.es, q.en], '', `<input class="ds-input" type="text" data-chg="p-path" data-fk="p-path" value="${esc(d.answers[q.key] || '')}" placeholder="/sdcard/…" autocomplete="off" spellcheck="false">`);
+      const radios = Core.ANSWERS.map((a) => radio('pq-' + q.key, a, d.answers[q.key] === a, false, answerWord(a).es, answerWord(a).en, `data-chg="p-answer" data-key="${q.key}" data-fk="pq-${q.key}-${a}"`)).join('');
+      return `<fieldset class="probe-h-verdict"><legend>${biInline(q.es, q.en)}</legend><div class="probe-h-rads" role="radiogroup">${radios}</div></fieldset>`;
+    }).join('');
+  }
+
+  // P6: fullscreen request and the display mode; P7: the import button (metadata only) and what was read.
+  function pExtrasHtml() {
+    const d = tLive.draft;
+    if (tLive.open === 'P6') {
+      return `<div class="probe-h-dock__foot">${btn('p6-fullscreen', 'Pantalla completa', 'Fullscreen', { icon: 'maximize' })}</div>
+        <p class="probe-h-count">${biInline('pantalla completa', 'fullscreen')}: ${grantedWord(d.fullscreenGranted)} · display-mode: ${esc(d.displayMode || displayModeNow())}</p>`;
+    }
+    if (tLive.open === 'P7') {
+      const f = penTrial('P7').file;
+      const scr = (f && f.screenPx) || {};
+      const info = f
+        ? `<p class="probe-h-count">${esc(f.mime || '?')} · ${f.width || '?'}×${f.height || '?'} px · ${fmtSize(f.byteSize)} · ${biInline('transparencia', 'alpha')}: ${f.hasAlpha === true ? 'sí / yes' : f.hasAlpha === false ? 'no' : '?'} · ${biInline('modificado', 'modified')} ${esc(f.lastModified || '—')} · ${biInline('pantalla', 'screen')} ${scr.width || '?'}×${scr.height || '?'} px</p>`
+        : '';
+      return `<div class="probe-h-dock__foot">${btn('p7-import', 'Importar overlay guardado', 'Import saved overlay', { icon: 'image' })}</div>
+        <input type="file" accept="image/*" id="p7-file" data-chg="p7-file" hidden>
+        ${info}<p class="probe-h-reason">${biInline('Solo se guardan metadatos; la imagen no se guarda ni se envía.', 'Only metadata is kept; the image is neither stored nor sent.')}</p>`;
+    }
+    return '';
+  }
+
+  function dockHtml() {
+    const d = tLive.draft;
+    const tid = tLive.open;
+    const name = trialName(tid);
+    const running = tLive.running;
+    const hKind = tLive.kind === 'H';
+    const instr = hKind
+      ? `<span lang="es">Escribe una marca corta con el lápiz de bandeja junto a la fila 08. ${H_TRIALS[tid].doEs}</span><span class="en" lang="en">Write a short mark with the tray pen beside row 08. ${H_TRIALS[tid].doEn}</span>`
+      : `<span lang="es">${esc(name.doEs)}</span><span class="en" lang="en">${esc(name.doEn)}</span>`;
+    return `<aside class="probe-h-dock" id="h-dock" role="region" aria-label="Panel del ensayo / Trial panel" data-side="${tLive.side}" data-sheet="${tLive.sheet}" data-running="${running}">
+      <div class="probe-h-dock__head"><h2 class="probe-h-dock__title">${tid} · ${esc(name.es)}<small>${esc(name.en)} · ${tLive.spec.id}</small></h2>
+        <button type="button" class="ds-iconbtn probe-h-sheetbtn" data-act="dock-sheet" aria-label="Más controles / More controls" aria-expanded="${tLive.sheet === 'full'}">${ic('maximize', 'lg')}</button></div>
       <p class="probe-h-chip" id="h-zoomchip" hidden>${ic('triangle-alert', 'sm')}Zoom ≠ 1× — pellizca para volver / pinch back</p>
       <div class="probe-h-dock__core">
-        ${check('hov', d.overlayOn, false, 'Overlay estaba ON', 'Overlay was ON', 'data-chg="h-overlay" data-fk="h-ov"')}
-        ${running ? '' : btn('h-start', 'Empezar', 'Start', { icon: 'play' })}
-        <span class="probe-h-timer" id="h-timer">${hTimerText()}</span>
-        ${running ? btn('h-overlay-open', 'Overlay abierto ahora', 'Overlay is open now', { variant: 'secondary' }) + btn('h-stop', 'Parar', 'Stop', { variant: 'danger', icon: 'x' }) : ''}
+        ${hKind ? check('hov', d.overlayOn, false, 'Overlay estaba ON', 'Overlay was ON', 'data-chg="h-overlay" data-fk="h-ov"') : ''}
+        ${running ? '' : btn('dock-start', 'Empezar', 'Start', { icon: 'play' })}
+        <span class="probe-h-timer" id="h-timer">${timerText()}</span>
+        ${running ? btn('dock-overlay-open', 'Overlay abierto ahora', 'Overlay is open now', { variant: 'secondary' }) + btn('dock-stop', 'Parar', 'Stop', { variant: 'danger', icon: 'x' }) : ''}
       </div>
       <div class="probe-h-dock__more">
-        <p class="probe-h-instr"><span lang="es">Escribe una marca corta con el lápiz de bandeja junto a la fila 08. Luego ${m.doEs}.</span><span class="en" lang="en">Write a short mark with the tray pen beside row 08. Then ${m.doEn}.</span></p>
-        ${running ? `<p class="probe-h-count" id="h-counters" aria-live="off">${esc(hLiveLine())}</p>` : ''}
-        ${hLive.summary ? hSummaryHtml(hLive.summary) : ''}
-        ${hLive.recorderError ? `<p class="probe-h-warnline">${biInline('No se pudo grabar: el veredicto sigue permitido', 'Could not record: the verdict is still allowed')}</p>` : ''}
-        <p class="probe-h-warnline"><span lang="es">Si Overlay bloquea los botones: recuerda lo que viste, ciérralo, y marca el veredicto después. Anota cómo se cierra en H5.</span><span class="en" lang="en">If Overlay blocks the buttons: remember what you saw, close it, then record the verdict. Note how it closes in H5.</span></p>
-        <fieldset class="probe-h-verdict"><legend>${biInline('Veredicto', 'Verdict')}</legend><div class="probe-h-rads" role="radiogroup">${radios}</div>
-          <p class="probe-h-reason" id="h-reason">${locked ? biInline('Marca «Overlay estaba ON» para elegir', 'Tick “Overlay was ON” to choose') : ''}</p></fieldset>
-        <label class="ds-field"><span class="ds-field__label"><span lang="es">Notas</span><span class="en" lang="en">Notes</span></span><textarea class="ds-input" rows="2" data-chg="h-notes" data-fk="h-notes">${esc(d.notes)}</textarea></label>
-        <p class="probe-h-err" id="h-err" role="alert">${hLive.err ? biInline(hLive.err[0], hLive.err[1]) : ''}${hLive.saved ? biInline('Guardado', 'Saved') : ''}</p>
-        <div class="probe-h-dock__foot">${btn('h-save', 'Guardar', 'Save')}${btn('h-exit', 'Salir', 'Exit', { variant: 'secondary', icon: 'arrow-left' })}</div>
-        <div class="probe-h-dock__foot">${btn('h-side', '⇄ Cambiar lado', 'Swap side', { variant: 'ghost' })}</div>
+        <p class="probe-h-instr">${instr}</p>
+        ${hKind ? `<p class="probe-h-count" id="h-delta">${esc(deltaText())}</p>` : pExtrasHtml()}
+        ${running ? `<p class="probe-h-count" id="h-counters" aria-live="off">${esc(liveLine())}</p>` : ''}
+        ${tLive.summary ? summaryHtml(tLive.summary) : ''}
+        ${tLive.recorderError ? `<p class="probe-h-warnline">${biInline('No se pudo grabar: la respuesta sigue permitida', 'Could not record: the answer is still allowed')}</p>` : ''}
+        <p class="probe-h-warnline"><span lang="es">Si Overlay tapa los botones: recuerda lo que viste, ciérralo y responde después.</span><span class="en" lang="en">If Overlay covers the buttons: remember what you saw, close it, then answer.</span></p>
+        ${hKind ? hVerdictHtml() : pQuestionsHtml()}
+        <label class="ds-field"><span class="ds-field__label">${hKind ? '<span lang="es">Notas: ¿dónde terminó la marca?</span><span class="en" lang="en">Notes: where did the mark end?</span>' : '<span lang="es">Notas</span><span class="en" lang="en">Notes</span>'}</span><textarea class="ds-input" rows="2" data-chg="dock-notes" data-fk="dock-notes"${hKind ? ' placeholder="junto a la fila … / beside row …"' : ''}>${esc(d.notes)}</textarea></label>
+        <p class="probe-h-err" id="h-err" role="alert">${tLive.err ? biInline(tLive.err[0], tLive.err[1]) : ''}${tLive.saved ? biInline(tLive.saved[0], tLive.saved[1]) : ''}</p>
+        <div class="probe-h-dock__foot">${btn('dock-save', 'Guardar', 'Save')}${btn('dock-exit', 'Salir', 'Exit', { variant: 'secondary', icon: 'arrow-left' })}</div>
+        <div class="probe-h-dock__foot">${btn('dock-side', '⇄ Cambiar lado', 'Swap side', { variant: 'ghost' })}</div>
       </div>
       <p class="probe-h-sr" id="h-announce" role="status" aria-live="polite"></p>
     </aside>`;
   }
 
-  function hRenderDock() {
+  function renderDock() {
     const dock = document.getElementById('h-dock');
     if (!dock) return;
     const a = document.activeElement;
     const inDock = a && dock.contains(a);
     const fk = inDock ? (a.dataset.fk ? `[data-fk="${a.dataset.fk}"]` : a.dataset.act ? `[data-act="${a.dataset.act}"]` : null) : null;
     const holder = document.createElement('div');
-    holder.innerHTML = hDockHtml().trim();
+    holder.innerHTML = dockHtml().trim();
     dock.replaceWith(holder.firstElementChild);
-    hTrack();
+    dockTrack();
     if (fk) { const n = document.querySelector('#h-dock ' + fk); if (n && !n.disabled) n.focus({ preventScroll: true }); }
   }
 
-  const hAnnounce = (text) => setText('h-announce', text);
+  const announce = (text) => setText('h-announce', text);
 
-  // AC18: the dock follows the visual viewport when it is zoomed; the chip is the visible fallback.
-  function hTrack() {
+  // The dock follows the visual viewport when it is zoomed; the chip is the visible fallback.
+  function dockTrack() {
     const dock = document.getElementById('h-dock');
     if (!dock) return;
     const vv = window.visualViewport;
@@ -2207,7 +1519,7 @@
     if (p.mode === 'fixed') { delete dock.dataset.track; return; }
     const root = document.documentElement;
     const wide = window.matchMedia('(min-width: 1280px)').matches;
-    const tx = wide ? (hLive.side === 'left' ? p.offsetLeft : p.offsetLeft + p.width - root.clientWidth) : p.offsetLeft;
+    const tx = wide ? (tLive.side === 'left' ? p.offsetLeft : p.offsetLeft + p.width - root.clientWidth) : p.offsetLeft;
     const ty = wide ? p.offsetTop : p.offsetTop + p.height - root.clientHeight;
     dock.style.setProperty('--probe-h-tx', tx + 'px');
     dock.style.setProperty('--probe-h-ty', ty + 'px');
@@ -2215,85 +1527,55 @@
     dock.dataset.track = '1';
   }
 
-  function hBindSurface() {
-    const on = (t, type, fn, o) => { t.addEventListener(type, fn, o); hLive.offs.push(() => t.removeEventListener(type, fn, o)); };
-    if (window.visualViewport) { on(window.visualViewport, 'resize', hTrack); on(window.visualViewport, 'scroll', hTrack); }
-    const view = document.getElementById('h-xview');
-    if (view) {
-      let last = null;
-      on(view, 'pointerdown', (e) => { view.setPointerCapture(e.pointerId); last = { x: e.clientX, y: e.clientY }; });
-      on(view, 'pointermove', (e) => {
-        if (!last) return;
-        hLive.xf.tx += e.clientX - last.x;
-        hLive.xf.ty += e.clientY - last.y;
-        last = { x: e.clientX, y: e.clientY };
-        hXformApply();
-      });
-      on(view, 'pointerup', () => { last = null; });
-      on(view, 'pointercancel', () => { last = null; });
-      on(view, 'wheel', (e) => { e.preventDefault(); hXformScale(hLive.xf.scale * (e.deltaY < 0 ? 1.1 : 1 / 1.1)); }, { passive: false });
-    }
-  }
-
-  function hOpen(tid) {
+  function tOpen(tid) {
     stopAllActivity();
+    const kind = isH(tid) ? 'H' : 'P';
     const spec = Core.surfaceSpec(Core.SURFACE_FOR_TRIAL[tid]);
-    const t = hTrial(tid);
-    Object.assign(hLive, {
-      open: tid, spec, draft: { overlayOn: t.overlayOn === true, verdict: t.verdict, notes: t.notes || '' }, recorder: null, recorderError: false,
-      running: false, elapsed: 0, err: null, saved: false, still: false, summary: null, live: { scroll: 0, vvMin: 1, vvMax: 1 },
-      lastTop: {}, tapTimes: [], recOffs: [], offs: [], paneScroll: el.pane.scrollTop, xf: { scale: 1, tx: 0, ty: 0 }
+    const draft = kind === 'H'
+      ? (() => { const t = hTrial(tid); return { overlayOn: t.overlayOn === true, verdict: t.verdict, notes: t.notes || '' }; })()
+      : (() => { const t = penTrial(tid); return { answers: Object.assign({}, t.answers), notes: t.na ? '' : (t.notes || ''), fullscreenGranted: t.fullscreenGranted == null ? null : t.fullscreenGranted, displayMode: t.displayMode || null }; })();
+    Object.assign(tLive, {
+      open: tid, kind, spec, draft, recorder: null, recorderError: false, running: false, elapsed: 0, err: null, saved: false, still: false,
+      summary: null, tapTimes: [], recOffs: [], offs: [], paneScroll: el.pane.scrollTop, xf: { scale: 1, tx: 0, ty: 0 }, drag: { x: 0, y: 0, reach: 0 }
     });
-    hLive.sheet = window.matchMedia('(min-width: 1280px)').matches ? 'full' : 'peek';
+    tLive.sheet = window.matchMedia('(min-width: 1280px)').matches ? 'full' : 'peek';
     document.body.dataset.surface = spec.id;
-    document.documentElement.dataset.surface = spec.id;
-    el.surface.dataset.side = hLive.side;
+    el.surface.dataset.side = tLive.side;
     el.surface.hidden = false;
-    el.surface.innerHTML = hSurfaceHtml(spec) + hDockHtml();
+    el.surface.innerHTML = surfaceHtml(spec) + dockHtml();
     window.scrollTo(0, 0);
-    hBindSurface();
-    hTrack();
+    bindSurface();
+    dockTrack();
     say(`${tid}: ensayo abierto (${spec.id})`, `${tid}: trial opened (${spec.id})`);
   }
 
-  function hDetach() { hLive.recOffs.forEach((f) => f()); hLive.recOffs = []; }
+  function detach() { tLive.recOffs.forEach((f) => f()); tLive.recOffs = []; }
 
-  // AC14: timestamped timeline with no operator effort. Events inside the dock are ignored, so "no events between Start and
-  // Stop" (recalled) means Overlay really took the finger events away from the content.
-  function hAttach() {
-    const rec = Core.createTrialRecorder({ cap: 2000 });
-    hLive.recorder = rec;
-    hLive.live = { scroll: 0, vvMin: 1, vvMax: 1 };
-    hLive.lastTop = {};
-    hLive.tapTimes = [];
-    hLive.recOffs = [];
-    const on = (t, type, fn, o) => { t.addEventListener(type, fn, o); hLive.recOffs.push(() => t.removeEventListener(type, fn, o)); };
+  // Timestamped timeline with no operator effort. Events inside the dock are ignored, so "no events between Start and
+  // Stop" means Overlay (or the system) really took the events away from the page.
+  function attach() {
+    const rec = tLive.kind === 'P' ? Core.createPenRecorder({ cap: 2000 }) : Core.createTrialRecorder({ cap: 2000 });
+    tLive.recorder = rec;
+    tLive.tapTimes = [];
+    tLive.recOffs = [];
+    const on = (t, type, fn, o) => { t.addEventListener(type, fn, o); tLive.recOffs.push(() => t.removeEventListener(type, fn, o)); };
     const add = (evt) => { evt.t = Date.now(); rec.add(evt); };
     const inDock = (e) => { const d = document.getElementById('h-dock'); return Boolean(d && e.target && d.contains(e.target)); };
     on(window, 'blur', () => add({ kind: 'blur' }));
     on(window, 'focus', () => add({ kind: 'focus' }));
     on(document, 'visibilitychange', () => add({ kind: 'visibilitychange', state: document.visibilityState }));
-    ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'].forEach((type) => on(document, type, (e) => {
+    POINTER_EVENTS.forEach((type) => on(document, type, (e) => {
       if (inDock(e)) return;
-      add({ kind: type, pointerType: e.pointerType || 'unknown', pointerId: e.pointerId, x: Math.round(e.clientX), y: Math.round(e.clientY) });
+      add({
+        kind: type, pointerType: e.pointerType || 'unknown', pointerId: e.pointerId, isPrimary: e.isPrimary === true,
+        x: Math.round(e.clientX), y: Math.round(e.clientY), width: e.width, height: e.height, pressure: e.pressure,
+        tiltX: e.tiltX || 0, tiltY: e.tiltY || 0, twist: e.twist || 0
+      });
     }, { capture: true, passive: true }));
-    on(document, 'scroll', (e) => {
-      const t = e.target;
-      let target = null;
-      let top = 0;
-      if (t === document) { target = 'S-doc'; top = Math.round(document.scrollingElement.scrollTop); }
-      else if (t && t.id === 'h-box') { target = 'S-box'; top = Math.round(t.scrollTop); }
-      if (!target) return;
-      hLive.live.scroll += Math.abs(top - (hLive.lastTop[target] || 0));
-      hLive.lastTop[target] = top;
-      add({ kind: 'scroll', target, scrollTop: top });
-    }, { capture: true, passive: true });
     const vv = window.visualViewport;
     if (vv) {
       let lastVv = 0;
       const onVv = () => {
-        hLive.live.vvMin = Math.min(hLive.live.vvMin, vv.scale);
-        hLive.live.vvMax = Math.max(hLive.live.vvMax, vv.scale);
         const now = Date.now();
         if (now - lastVv < 50) return;
         lastVv = now;
@@ -2304,102 +1586,167 @@
     }
   }
 
-  function hTick() {
-    setText('h-timer', hTimerText());
-    setText('h-counters', hLiveLine());
-    if (!hLive.still && Date.now() - hLive.t0 >= 90000) { hLive.still = true; hAnnounce('Sigue grabando / Still recording'); }
+  function tick() {
+    setText('h-timer', timerText());
+    setText('h-counters', liveLine());
+    if (!tLive.still && Date.now() - tLive.t0 >= 90000) { tLive.still = true; announce('Sigue grabando / Still recording'); }
   }
 
-  acts['h-start'] = () => {
-    if (hLive.running) return;
-    hLive.recorderError = false;
-    try { hAttach(); } catch (e) {
-      hDetach();
-      hLive.recorder = null;
-      hLive.recorderError = true;
-      say(`${hLive.open}: no se pudo grabar`, `${hLive.open}: could not record`, 'warn');
+  acts['dock-start'] = () => {
+    if (tLive.running) return;
+    tLive.recorderError = false;
+    try { attach(); } catch (e) {
+      detach();
+      tLive.recorder = null;
+      tLive.recorderError = true;
+      say(`${tLive.open}: no se pudo grabar`, `${tLive.open}: could not record`, 'warn');
     }
-    hLive.running = true;
-    hLive.t0 = Date.now();
-    hLive.summary = null;
-    hLive.saved = false;
-    hLive.timerId = setInterval(hTick, 250);
-    say(`${hLive.open}: grabación iniciada`, `${hLive.open}: recording started`);
-    hRenderDock();
-    hAnnounce('Grabando / Recording');
+    if (tLive.open === 'P6') tLive.draft.displayMode = displayModeNow();
+    tLive.running = true;
+    tLive.t0 = Date.now();
+    tLive.summary = null;
+    tLive.saved = false;
+    tLive.timerId = setInterval(tick, 250);
+    say(`${tLive.open}: grabación iniciada`, `${tLive.open}: recording started`);
+    renderDock();
+    announce('Grabando / Recording');
   };
 
-  function hStop() {
-    if (!hLive.running) return;
-    hLive.running = false;
-    clearInterval(hLive.timerId);
-    hLive.elapsed = Date.now() - hLive.t0;
-    hDetach();
-    hLive.summary = hLive.recorder ? hLive.recorder.snapshot() : null;
-    hLive.sheet = 'full';
-    say(`${hLive.open}: grabación detenida`, `${hLive.open}: recording stopped`);
-    hRenderDock();
-    hAnnounce('Detenido / Stopped');
+  function tStop() {
+    if (!tLive.running) return;
+    tLive.running = false;
+    clearInterval(tLive.timerId);
+    tLive.elapsed = Date.now() - tLive.t0;
+    detach();
+    tLive.summary = tLive.recorder ? tLive.recorder.snapshot() : null;
+    tLive.sheet = 'full';
+    say(`${tLive.open}: grabación detenida`, `${tLive.open}: recording stopped`);
+    renderDock();
+    announce('Detenido / Stopped');
   }
-  acts['h-stop'] = hStop;
+  acts['dock-stop'] = tStop;
 
-  acts['h-overlay-open'] = () => {
-    if (!hLive.running) return;
-    const t = Date.now();
-    store.addOverlayTap(t);
-    hLive.tapTimes.push(t);
-    say(`${hLive.open}: Overlay abierto ahora (${hLive.tapTimes.length})`, `${hLive.open}: Overlay is open now (${hLive.tapTimes.length})`);
-    hAnnounce(`Overlay abierto ahora: ${hLive.tapTimes.length}`);
+  acts['dock-overlay-open'] = () => {
+    if (!tLive.running) return;
+    tLive.tapTimes.push(Date.now());
+    say(`${tLive.open}: Overlay abierto ahora (${tLive.tapTimes.length})`, `${tLive.open}: Overlay is open now (${tLive.tapTimes.length})`);
+    announce(`Overlay abierto ahora: ${tLive.tapTimes.length}`);
   };
-  acts['h-overlay'] = (t) => { hLive.draft.overlayOn = t.checked; hLive.err = null; hLive.saved = false; hRenderDock(); };
-  acts['h-verdict'] = (t) => { hLive.draft.verdict = t.value; hLive.err = null; hLive.saved = false; };
-  acts['h-notes'] = (t) => {
-    hLive.draft.notes = t.value;
+  acts['h-overlay'] = (t) => { tLive.draft.overlayOn = t.checked; tLive.err = null; tLive.saved = false; renderDock(); };
+  acts['h-verdict'] = (t) => { tLive.draft.verdict = t.value; tLive.err = null; tLive.saved = false; };
+  acts['p-answer'] = (t) => { tLive.draft.answers[t.dataset.key] = t.value; tLive.err = null; tLive.saved = false; };
+  acts['p-path'] = (t) => { tLive.draft.answers.filePath = t.value; tLive.saved = false; };
+  acts['dock-notes'] = (t) => {
+    tLive.draft.notes = t.value;
+    if (tLive.kind !== 'H') return;
     const na = document.querySelector('#h-dock input[value="n/a"]');
-    if (na) na.disabled = !(hLive.draft.overlayOn || t.value.trim());
+    if (na) na.disabled = !(tLive.draft.overlayOn || t.value.trim());
   };
-  acts['h-side'] = () => { hLive.side = hLive.side === 'right' ? 'left' : 'right'; el.surface.dataset.side = hLive.side; hRenderDock(); };
-  acts['h-sheet'] = () => { hLive.sheet = hLive.sheet === 'full' ? 'peek' : 'full'; hRenderDock(); };
+  acts['dock-side'] = () => { tLive.side = tLive.side === 'right' ? 'left' : 'right'; el.surface.dataset.side = tLive.side; renderDock(); };
+  acts['dock-sheet'] = () => { tLive.sheet = tLive.sheet === 'full' ? 'peek' : 'full'; renderDock(); };
 
-  acts['h-save'] = () => {
-    const d = hLive.draft;
-    const tid = hLive.open;
-    const check = Core.validateTrialVerdict(tid, d.verdict, { overlayOn: d.overlayOn, notes: d.notes });
-    if (!check.ok) {
-      hLive.err = check.error === 'na-needs-reason' ? ['n/a necesita un motivo en las notas', 'n/a needs a reason in the notes'] : check.error === 'bad-verdict' ? ['Elige un veredicto', 'Choose a verdict'] : ['Marca «Overlay estaba ON» para elegir', 'Tick “Overlay was ON” to choose'];
-      hRenderDock();
+  acts['p6-fullscreen'] = async () => {
+    const root = document.documentElement;
+    let granted = false;
+    let why = '';
+    try {
+      if (!root.requestFullscreen) why = 'not supported';
+      else { await root.requestFullscreen(); granted = Boolean(document.fullscreenElement); }
+    } catch (e) { why = e && e.name ? e.name : 'error'; }
+    tLive.draft.fullscreenGranted = granted;
+    tLive.draft.displayMode = displayModeNow();
+    say(`P6: pantalla completa ${granted ? 'concedida' : 'denegada'}${why ? ' (' + why + ')' : ''}`, `P6: fullscreen ${granted ? 'granted' : 'refused'}${why ? ' (' + why + ')' : ''}`, granted ? 'info' : 'warn');
+    renderDock();
+  };
+
+  acts['p7-import'] = () => { const input = document.getElementById('p7-file'); if (input) input.click(); };
+  // AC6: the bytes live only inside this handler (header parse, decode for the size); state gets metadata only.
+  acts['p7-file'] = async (t) => {
+    const file = t.files && t.files[0];
+    t.value = '';
+    if (!file) return;
+    const base = { mime: file.type, lastModified: file.lastModified, screenWidth: window.screen.width, screenHeight: window.screen.height, dpr: window.devicePixelRatio || 1 };
+    let meta;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      meta = Core.describeOverlayImport(bytes, base);
+      if (meta.width == null && typeof createImageBitmap === 'function') {
+        try { const bmp = await createImageBitmap(file); meta = Core.describeOverlayImport(bytes, Object.assign({}, base, { width: bmp.width, height: bmp.height })); bmp.close(); } catch (_) { /* size stays unknown */ }
+      }
+    } catch (e) {
+      say(`P7: no se pudo leer el archivo (${errStr(e)})`, `P7: the file could not be read (${errStr(e)})`, 'warn');
       return;
     }
-    if (hLive.running) hStop();
-    const fin = Core.finalizeTrial(tid, { verdict: d.verdict, overlayOn: d.overlayOn, notes: d.notes }, hLive.recorder);
-    if (hLive.recorderError) fin.timeline = null;
-    fin.counts = hLive.recorder ? hLive.recorder.snapshot().counts : {};
+    store.setPenFile(meta);
+    say(`P7: importado ${meta.mime} ${meta.width || '?'}×${meta.height || '?'} · ${fmtSize(meta.byteSize)} (solo metadatos)`, `P7: imported ${meta.mime} ${meta.width || '?'}×${meta.height || '?'} · ${fmtSize(meta.byteSize)} (metadata only)`);
+    renderDock();
+  };
+
+  // Save replaces the trial. Without a new recording in this session the earlier timeline and stats stay.
+  function saveH(tid, d) {
+    const check = Core.validateTrialVerdict(tid, d.verdict, { overlayOn: d.overlayOn, notes: d.notes });
+    if (!check.ok) {
+      tLive.err = check.error === 'na-needs-reason' ? ['n/a necesita un motivo en las notas', 'n/a needs a reason in the notes'] : check.error === 'bad-verdict' ? ['Elige un veredicto', 'Choose a verdict'] : ['Marca «Overlay estaba ON» para elegir', 'Tick “Overlay was ON” to choose'];
+      return null;
+    }
+    const result = { verdict: d.verdict, overlayOn: d.overlayOn, notes: d.notes, taps: tLive.tapTimes };
+    let fin;
+    if (tLive.recorder) {
+      fin = Core.finalizeTrial(tid, result, tLive.recorder);
+      fin.view = { tx: Math.round(tLive.xf.tx), ty: Math.round(tLive.xf.ty), scale: tLive.xf.scale, reach: Math.round(tLive.drag.reach) };
+    } else if (tLive.recorderError) {
+      fin = Object.assign(Core.finalizeTrial(tid, result, null), { timeline: null });
+    } else {
+      fin = Object.assign({}, hTrial(tid), { verdict: d.verdict, overlayOn: d.overlayOn, notes: d.notes });
+    }
     store.setHTrial(tid, fin);
     const w = hWord(d.verdict);
     say(`${tid}: veredicto ${w[0]}${fin.recalled ? ' (de memoria)' : ''}`, `${tid}: verdict ${w[1]}${fin.recalled ? ' (recalled)' : ''}`);
-    hLive.err = null;
-    hLive.saved = true;
-    hRenderDock();
-    hAnnounce('Guardado / Saved');
-    refresh();
+    return ['Guardado', 'Saved'];
+  }
+
+  function saveP(tid, d) {
+    const result = { answers: d.answers, notes: d.notes, taps: tLive.tapTimes, fullscreenGranted: d.fullscreenGranted, displayMode: d.displayMode || displayModeNow() };
+    const fin = tLive.recorder
+      ? Core.finalizePenTrial(tid, result, tLive.recorder)
+      : Object.assign({}, penTrial(tid), { answers: Object.assign({}, d.answers), notes: d.notes, na: false },
+        tid === 'P6' ? { fullscreenGranted: d.fullscreenGranted, displayMode: result.displayMode } : {});
+    store.setPenTrial(tid, fin);
+    const done = Core.isPTrialTerminal(tid, penTrial(tid));
+    const r = fin.stats ? Core.penReadout(fin.stats) : null;
+    say(`${tid}: guardado${r ? ' · ' + r.es : ''}`, `${tid}: saved${r ? ' · ' + r.en : ''}`);
+    if (done) return ['Guardado', 'Saved'];
+    return tid === 'P4' ? ['Guardado · aún sin eventos', 'Saved · no events yet'] : ['Guardado · falta la respuesta', 'Saved · answer missing'];
+  }
+
+  acts['dock-save'] = () => {
+    const tid = tLive.open;
+    if (tLive.running) tStop();
+    const saved = tLive.kind === 'H' ? saveH(tid, tLive.draft) : saveP(tid, tLive.draft);
+    tLive.saved = saved;
+    if (saved) tLive.err = null;
+    renderDock();
+    if (saved) { announce(`${saved[0]} / ${saved[1]}`); refresh(); }
   };
 
-  function hClose() {
-    if (!hLive.open) return;
-    if (hLive.running) { hLive.running = false; clearInterval(hLive.timerId); hDetach(); }
-    hLive.offs.forEach((f) => f());
-    hLive.offs = [];
-    hLive.open = null;
+  function tClose() {
+    if (!tLive.open) return;
+    const back = tLive.kind === 'H' ? 'H' : 'P';
+    if (tLive.running) { tLive.running = false; clearInterval(tLive.timerId); detach(); }
+    tLive.offs.forEach((f) => f());
+    tLive.offs = [];
+    if (tLive.raf) { cancelAnimationFrame(tLive.raf); tLive.raf = 0; }
+    tLive.open = null;
+    if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => { /* already out */ });
     delete document.body.dataset.surface;
-    delete document.documentElement.dataset.surface;
     el.surface.hidden = true;
     el.surface.innerHTML = '';
     window.scrollTo(0, 0);
-    selectScenario('H');
-    el.pane.scrollTop = hLive.paneScroll;
+    selectScenario(back);
+    el.pane.scrollTop = tLive.paneScroll;
     refresh();
   }
-  acts['h-exit'] = hClose;
+  acts['dock-exit'] = tClose;
 
   /* ------------------------------------------------------------------ G2: send results (spec v0.4 AC19–AC24, AC27, AC28; UX §17) */
 
@@ -2423,8 +1770,8 @@
     const x = store.exportPayload();
     return { x, json: safeJson(x, 2), summary: Core.buildSummary(x), date: String(x.finishedAt).slice(0, 10) };
   }
-  const subjectOf = (c) => `Probe ${c.x.hostClassification} ${c.date} complete=${c.x.evidence.complete}`;
-  const renderSendIfActive = () => { if (activeId === 'G' && !hLive.open) renderPane(true); };
+  const subjectOf = (c) => `Probe ${c.x.host.classification} ${c.date} complete=${c.x.evidence.complete}`;
+  const renderSendIfActive = () => { if (activeId === 'G' && !tLive.open) renderPane(true); };
 
   function openSend() {
     selectScenario('G');
@@ -2483,6 +1830,7 @@
     const exported = out > 0 && sc('G').payload && sc('G').payload.exports && sc('G').payload.exports.length > 0;
     const noneTerminal = Object.keys(store.state.scenarios).every((id) => !isTerminalStatus(sc(id).status));
     const chars = ctx.summary.length;
+    const req = `${reqDoneCount()}/${REQ_CODES.length}`;
 
     const shareRow = channels.includes('share')
       ? chanRow(1, 'share', `<p class="probe-s-ch__note"><span lang="es">JSON completo como <span class="probe-mono">${esc(Core.exportFilename(new Date(), 'json') + '.txt')}</span> → Gmail, Drive, Bluetooth… Quítale «.txt» al guardarlo.</span><span class="en" lang="en">Full JSON as .json.txt (plain text). Drop “.txt” when saving.</span></p>`, btn('s-share', 'Compartir archivo', 'Share file', { icon: 'upload', disabled: sLive.sharing }))
@@ -2508,7 +1856,7 @@
 
     return `<h3 class="probe-s__title" id="send-title" tabindex="-1">② ${biInline('Enviar resultados', 'Send results')} <span class="ds-chip probe-chip">${biInline('salida', 'out')} <strong class="probe-count">${out}/2</strong></span></h3>
       <div class="probe-s">
-        <div class="probe-s__runline"><span lang="es">Se envía el estado actual: <b>${RS[0]}</b> · A–E ${REQUIRED.filter(reqDone).length}/5 · evidence.complete: ${ctx.x.evidence.complete ? 'sí' : 'no'}</span><span class="en" lang="en">This sends the current state: <b>${RS[1]}</b> · A–E ${REQUIRED.filter(reqDone).length}/5 · evidence.complete: ${ctx.x.evidence.complete ? 'yes' : 'no'}</span></div>
+        <div class="probe-s__runline"><span lang="es">Se envía el estado actual: <b>${RS[0]}</b> · modelo GX, A, P1–P5 ${req} · evidence.complete: ${ctx.x.evidence.complete ? 'sí' : 'no'}</span><span class="en" lang="en">This sends the current state: <b>${RS[1]}</b> · GX model, A, P1–P5 ${req} · evidence.complete: ${ctx.x.evidence.complete ? 'yes' : 'no'}</span></div>
         ${noneTerminal && !sLive.testDismissed ? `<div class="probe-s__test"><div class="txt"><span lang="es">¿Sin tarjeta? Prueba el envío ahora (30 s): enviará un resumen vacío.</span><span class="en" lang="en">No flash card? Test the send path now (30 s): it sends an empty summary.</span></div>${btn('s-test', 'Probar envío', 'Test send', { icon: 'upload' })}${btn('s-test-dismiss', 'Ocultar', 'Dismiss', { variant: 'ghost' })}</div>` : ''}
         ${!exported ? `<div class="probe-s__hint"><div class="txt"><span lang="es">Aún no exportaste: Descargas es tu copia de seguridad.</span><span class="en" lang="en">You have not exported yet: Downloads is your backup.</span></div>${btn('g-export', 'Exportar primero', 'Export first', { variant: 'secondary', icon: 'download' })}</div>` : ''}
         <ul class="probe-s__chans" role="list">${shareRow}${mailRow}${relayRow}</ul>
@@ -2516,7 +1864,6 @@
         <div class="probe-s__sumhead"><h4 class="probe-s__lbl">${biInline('Resumen', 'Summary')}</h4><span class="probe-s__count${chars > 1500 ? ' probe-s__count--over' : ''}">${chars} / 1500</span>
           <span class="grow"></span>${btn('s-copy-short', 'Copiar corto', 'Copy short', { variant: 'secondary', icon: 'clipboard-list' })}${btn('s-sum-toggle', sLive.sumOpen ? 'Contraer' : 'Expandir', sLive.sumOpen ? 'Collapse' : 'Expand', { variant: 'ghost' })}${btn('s-big', 'Ver grande', 'Show large', { variant: 'ghost', icon: 'maximize' })}</div>
         <pre class="probe-s__pre${sLive.sumOpen ? ' probe-s__pre--full' : ''}" tabindex="0">${esc(ctx.summary)}</pre>
-        ${chars > 1500 ? `<p class="probe-note">${biInline('…truncado; JSON completo en Descargas', '…truncated; full JSON in Downloads')}</p>` : ''}
         <div role="status" class="probe-s__status">${sLive.status ? biInline(esc(sLive.status.es), esc(sLive.status.en)) : ''}</div>
         <h4 class="probe-s__lbl">${biInline('Siempre disponible', 'Always available')}</h4>
         <div class="probe-s__fallbacks">${btn('g-export', 'Exportar JSON', 'Export JSON', { icon: 'download' })}${btn('g-copy-json', 'Copiar JSON', 'Copy JSON', { variant: 'secondary', icon: 'clipboard-list' })}${btn('s-copy-short', 'Copiar registro corto', 'Copy short log', { variant: 'secondary', icon: 'clipboard-list' })}${btn('g-copy-log', 'Copiar registro', 'Copy log', { variant: 'secondary', icon: 'clipboard-list' })}</div>
@@ -2608,10 +1955,10 @@
   };
 
   acts['s-mail'] = () => {
-    const field = document.getElementById('s-to');
-    const to = field ? field.value.trim() : settings.load().recipient;
+    const input = document.getElementById('s-to');
+    const to = input ? input.value.trim() : settings.load().recipient;
     const c = sendContext();
-    const m = Core.buildMailto({ to, summary: c.summary, classification: c.x.hostClassification, date: c.date, complete: c.x.evidence.complete });
+    const m = Core.buildMailto({ to, summary: c.summary, classification: c.x.host.classification, date: c.date, complete: c.x.evidence.complete });
     if (m.error) {
       sLive.mailError = 'Escribe una dirección válida / Write a valid address';
       renderPane(true);
@@ -2644,7 +1991,7 @@
     const kb = (d.bytes / 1024).toFixed(1);
     const stats = Core.notesStats(c.x);
     const body = `<dl class="probe-s__kv"><dt>${biInline('Servidor', 'Host')}</dt><dd>${esc(d.host)}</dd><dt>${biInline('Tamaño', 'Size')}</dt><dd>${kb} KB · ${biInline('compacto: sin cronologías', 'compact: no timelines')}</dd>
-        <dt>${biInline('Contiene', 'Contains')}</dt><dd>${biInline(`huella, estados A–H, veredictos, notas (${stats.count})`, `fingerprint, A–H statuses, verdicts, notes (${stats.count})`)}</dd></dl>
+        <dt>${biInline('Contiene', 'Contains')}</dt><dd>${biInline(`huella, estados A, P, G y H, respuestas, estadísticas, notas (${stats.count})`, `fingerprint, A, P, G and H statuses, answers, stats, notes (${stats.count})`)}</dd></dl>
       <p id="p9-contents">${biInline('Las notas van tal cual. No escribas nombres de alumnos.', 'Notes go as typed. No student names.')}</p>
       <details class="probe-s__details"><summary>${biInline('Ver contenido', 'View payload')}</summary><pre class="probe-dump" tabindex="0">${esc(d.preview)}</pre></details>
       ${prev ? `<p>${biInline(`Ya enviado a las ${hhmm(prev.at)}`, `Already sent at ${hhmm(prev.at)}`)}</p>` : ''}`;
@@ -2724,97 +2071,18 @@
   }
   acts['import-ok'] = () => { importedHost = null; renderImportBanner(); };
 
-  /* ------------------------------------------------------------------ should-have: iframe and file:// repeats of A–B */
-
-  async function miniAB(win) {
-    const fp = await fingerprintFor(win);
-    const doc = win.document;
-    const load = await loadWdkScript(doc, 6000);
-    for (let i = 0; i < 12 && typeof win.SB === 'undefined'; i++) await sleep(250);
-    return { context: win === window ? 'top-level' : 'iframe', fingerprint: fp, scriptLoad: load.scriptLoad, scriptLoadMs: load.ms, typeofSB: typeof win.SB, sbPresent: typeof win.SB !== 'undefined' };
-  }
-
-  const miniLive = { busy: false };
-
-  function miniPane(id) {
-    return {
-      html() {
-        const s = sc(id);
-        const p = s.payload;
-        const isFile = window.location.protocol === 'file:';
-        const lead = id === 'iframe'
-          ? ['Repite A y B dentro de un iframe del mismo origen (como una incrustación tipo Blink) y compara con el nivel superior.', 'Repeat A and B inside a same-origin iframe (Blink-like nesting) and compare with top level.']
-          : ['Repite A y B abriendo la copia descargada de index.html desde file://. El script WDK fallará en file: por contenido mixto.', 'Repeat A and B by opening the downloaded copy of index.html from file://. The WDK script will fail on file: (mixed content).'];
-        const warn = id === 'file' && !isFile ? notice('Esta pestaña no está en file://. Abre la copia descargada y ejecuta aquí.', 'This tab is not on file://. Open the downloaded copy and run it there.', 'triangle-alert') : '';
-        return `<p class="probe-lead"><span lang="es">${lead[0]}</span><span class="en" lang="en">${lead[1]}</span></p>${warn}
-          <div class="probe-row">${btn('mini-run', p ? 'Ejecutar de nuevo' : 'Ejecutar A y B', p ? 'Run again' : 'Run A and B', { icon: 'play', disabled: miniLive.busy || (id === 'file' && !isFile) })}</div>
-          ${s.status === 'running' ? notice('Midiendo; el script WDK puede tardar unos segundos.', 'Measuring; the WDK script may take a few seconds.', 'clock') : ''}
-          ${p && p.error ? dump(p) : ''}${p && p.fingerprint ? kv([
-            ['Contexto', 'Context', esc(p.context)],
-            ['Servido como', 'Served as', esc(p.fingerprint.servedAs)],
-            ['Nivel superior', 'Top level', p.fingerprint.topLevel ? 'sí / yes' : 'no'],
-            ['User agent', 'User agent', esc(p.fingerprint.userAgent)],
-            ['scriptLoad', 'scriptLoad', `${esc(p.scriptLoad)} (${p.scriptLoadMs} ms)`],
-            ['typeof SB · sbPresent', 'typeof SB · sbPresent', `${esc(p.typeofSB)} · ${p.sbPresent}`],
-            ['getInstalledRelatedApps()', 'getInstalledRelatedApps()', esc(safeJson(p.fingerprint.relatedApps))]
-          ]) : ''}`;
-      }
-    };
-  }
-  PANES.iframe = miniPane('iframe');
-  PANES.file = miniPane('file');
-
-  acts['mini-run'] = async () => {
-    const id = activeId;
-    if (miniLive.busy) return;
-    miniLive.busy = true;
-    store.setScenarioResult(id, 'running');
-    say(`${id}: midiendo A y B…`, `${id}: measuring A and B…`);
-    afterChange();
-    let result;
-    let frame = null;
-    try {
-      if (id === 'iframe') {
-        frame = document.createElement('iframe');
-        frame.className = 'probe-frame';
-        frame.setAttribute('title', 'iframe de prueba / test iframe');
-        frame.srcdoc = '<!doctype html><title>probe iframe</title>';
-        const loaded = new Promise((r) => { frame.onload = r; });
-        document.body.appendChild(frame);
-        await loaded;
-        result = await miniAB(frame.contentWindow);
-      } else {
-        result = await miniAB(window);
-      }
-      store.setScenarioResult(id, 'pass', result);
-      say(`${id} terminado: sbPresent=${result.sbPresent}`, `${id} finished: sbPresent=${result.sbPresent}`);
-    } catch (e) {
-      store.setScenarioResult(id, 'fail', { error: errStr(e) });
-      say(`${id} falló: ${errStr(e)}`, `${id} failed: ${errStr(e)}`, 'error');
-    } finally {
-      if (frame) frame.remove();
-      miniLive.busy = false;
-    }
-    afterChange({ pane: activeId === id });
-  };
-
   /* ------------------------------------------------------------------ global wiring */
 
   function resetSceneState() {
-    cap.active = false; capReset(); cap.prompts = {};
-    ink.strokes = []; ink.view = { scale: 1, tx: 0, ty: 0 }; ink.tool = 'draw';
-    dLive.active = null; dLive.measuring = null; dLive.naOpen = {};
-    bLive.busy = false; bLive.initBusy = false;
     gShowJson = false;
-    hLive.h6Na = false;
+    tLive.h6Na = false;
     Object.assign(sLive, { status: null, mailHint: false, mailError: '', sumOpen: false, settingsOpen: false, notOfferedOpen: false, testDismissed: false, setErr: '', editTo: false });
   }
 
   function onKeydown(e) {
     if (e.key === 'Escape') {
-      if (hLive.open) { e.preventDefault(); if (hLive.running) hStop(); else hClose(); return; }
+      if (tLive.open) { e.preventDefault(); if (tLive.running) tStop(); else tClose(); return; }
       if (modalState) { e.preventDefault(); closeModal(); return; }
-      if (cap.active) { e.preventDefault(); finishCapture('esc'); return; }
     }
     if (e.key === 'Enter' && e.target && e.target.id === 's-to') { e.preventDefault(); acts['s-save-to'](); return; }
     if (e.key === 'Tab' && modalState) {
@@ -2849,10 +2117,10 @@
     document.addEventListener('change', onChange);
     document.addEventListener('input', (e) => { if (e.target.type === 'text' || e.target.tagName === 'TEXTAREA') onChange(e); });
     document.addEventListener('keydown', onKeydown);
-    document.addEventListener('visibilitychange', () => { sLive.mailSeen = true; recordVisibility('visibilitychange'); });
+    document.addEventListener('visibilitychange', () => { sLive.mailSeen = true; say(`Pestaña: ${document.visibilityState}`, `Tab: ${document.visibilityState}`); });
     window.addEventListener('blur', () => { sLive.mailSeen = true; });
     window.addEventListener('storage', (e) => { if (e.key === WRITER_KEY && e.newValue && e.newValue !== windowId) { writerLost = true; store.storage = null; renderWriterBanner(); } });
-    window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); hLive.install = e; if (activeId === 'H' && !hLive.open) renderPane(true); });
+    window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); tLive.install = e; if (activeId === 'H' && !tLive.open) renderPane(true); });
 
     el.export.addEventListener('click', exportClicked);
     el.reset.addEventListener('click', openReset);

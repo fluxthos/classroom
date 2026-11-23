@@ -1,9 +1,9 @@
 // probe/sw.js — offline shell for the field instrument. Same-origin GETs are served network-first and cached,
-// so a reload with no network (or a flaky school Wi-Fi) still opens the page. The SMART WDK script is cross-origin
-// and is never cached: scenario B must measure the real network.
+// so a reload with no network (or a flaky school Wi-Fi) still opens the page.
 // The relay POST (G2 channel 3) is cross-origin and non-GET: this worker never touches it (AC23). The only POST it
 // handles is the H6 share_target, which is same-origin and gets its own branch before the early return.
-const CACHE = 'smart-board-probe-v1';
+// v2: a new cache name drops the v1 shell on activate.
+const CACHE = 'smart-board-probe-v2';
 
 // describeSharedFile lives in probe-core.js (UMD: self.ProbeCore here). If the import fails the share still reports size.
 try { importScripts('probe-core.js'); } catch (_) { /* metadata falls back to mime and byte size */ }
@@ -15,8 +15,8 @@ const SHELL = [
   ...['primitives', 'forms', 'feedback', 'navigation', 'board', 'course'].map((n) => `../design-system/components/${n}.css`),
   ...['FiraSans-400-italic', 'FiraSans-400', 'FiraSans-500', 'FiraSans-700', 'PatrickHand-400'].map((n) => `../design-system/assets/fonts/${n}.woff2`),
   ...['arrow-left', 'arrow-right', 'check', 'chevron-down', 'chevron-right', 'circle', 'circle-alert', 'circle-check', 'clipboard-list', 'clock', 'download',
-    'eraser', 'external-link', 'eye', 'file-text', 'file-up', 'hand', 'image', 'info', 'layout-grid', 'link', 'lock', 'maximize', 'minus', 'pen', 'play', 'plus',
-    'rotate-cw', 'save', 'settings', 'trash-2', 'triangle-alert', 'undo-2', 'upload', 'x', 'zoom-in', 'zoom-out'].map((n) => `../design-system/assets/icons/${n}.svg`)
+    'eye', 'image', 'info', 'layout-grid', 'link', 'lock', 'maximize', 'minus', 'play', 'plus',
+    'rotate-cw', 'save', 'trash-2', 'triangle-alert', 'undo-2', 'upload', 'x', 'zoom-in'].map((n) => `../design-system/assets/icons/${n}.svg`)
 ];
 
 self.addEventListener('install', (event) => {
