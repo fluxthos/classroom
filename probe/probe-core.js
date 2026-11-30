@@ -186,6 +186,32 @@
     };
   }
 
+  // probe-apk-twa AC4: which app launched the page. A TWA and a Custom Tab both set document.referrer to
+  // android-app://<package>; the display mode tells them apart (a verified TWA is standalone or fullscreen, a Custom Tab is a browser tab).
+  // The package is two or more dot-separated segments (Android application id rules).
+  const ANDROID_PACKAGE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
+
+  function parseAndroidAppReferrer(ref) {
+    if (typeof ref !== 'string' || !/^android-app:/i.test(ref)) return { isAndroidApp: false, package: null, malformed: false };
+    const authority = ref.replace(/^android-app:(\/\/)?/i, '').split(/[/?#]/)[0];
+    const ok = /^android-app:\/\//i.test(ref) && ANDROID_PACKAGE.test(authority);
+    return { isAndroidApp: true, package: ok ? authority : null, malformed: !ok };
+  }
+
+  // displayMode is the fingerprint object {standalone, fullscreen, minimalUi, browser}; each is true, false or null (matchMedia unreadable).
+  // kind: twa | custom-tab | pwa-standalone | browser-tab | unknown. Only the package is exported, never the raw referrer.
+  function classifyLaunch({ referrer, displayMode } = {}) {
+    const ref = parseAndroidAppReferrer(referrer);
+    const dm = displayMode || {};
+    const readable = ['standalone', 'fullscreen', 'minimalUi', 'browser'].some((k) => typeof dm[k] === 'boolean');
+    const chromeless = dm.standalone === true || dm.fullscreen === true;
+    let kind;
+    if (!readable) kind = 'unknown';
+    else if (ref.isAndroidApp) kind = chromeless ? 'twa' : 'custom-tab';
+    else kind = chromeless ? 'pwa-standalone' : 'browser-tab';
+    return { kind, package: ref.package, referrerMalformed: ref.malformed };
+  }
+
   function hasReason(text) {
     return typeof text === 'string' && text.trim().length > 0;
   }
@@ -921,6 +947,8 @@
     SCHEMA_VERSION,
     STORAGE_KEY,
     classifyHost,
+    parseAndroidAppReferrer,
+    classifyLaunch,
     isBoardModel,
     computeEvidenceComplete,
     optionalStatus,

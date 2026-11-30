@@ -16,3 +16,12 @@ Thumbs.db
 .env.*
 *.log
 
+# probe-apk-twa: signing keys and build output never go to git (only fingerprints.json is public)
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.apk
+*.aab
+tools/probe-twa/build/
+tools/probe-twa/out/

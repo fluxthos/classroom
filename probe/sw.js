@@ -2,7 +2,8 @@
 // so a reload with no network (or a flaky school Wi-Fi) still opens the page.
 // The only POST it handles is the H6 share_target, which is same-origin and gets its own branch before the early return.
 // v3: a new cache name drops the v2 shell on activate (operator.boardModel rename, schema 0.3.0).
-const CACHE = 'smart-board-probe-v3';
+// v4: launch (referrer package id) in the fingerprint, so a TWA does not keep the v3 shell.
+const CACHE = 'smart-board-probe-v4';
 
 // describeSharedFile lives in probe-core.js (UMD: self.ProbeCore here). If the import fails the share still reports size.
 try { importScripts('probe-core.js'); } catch (_) { /* metadata falls back to mime and byte size */ }

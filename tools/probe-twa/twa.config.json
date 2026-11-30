@@ -1,0 +1,42 @@
+{
+  "manifest": {
+    "host": "fluxthos.github.io",
+    "startUrl": "/classroom/probe/",
+    "fullScopeUrl": "https://fluxthos.github.io/classroom/probe/",
+    "iconUrl": "https://fluxthos.github.io/classroom/probe/icon-512.png",
+    "display": "standalone",
+    "orientation": "default",
+    "fallbackType": "customtabs",
+    "themeColor": "#2F5C93",
+    "themeColorDark": "#2F5C93",
+    "navigationColor": "#2F5C93",
+    "navigationColorDark": "#2F5C93",
+    "navigationDividerColor": "#2F5C93",
+    "navigationDividerColorDark": "#2F5C93",
+    "backgroundColor": "#F6F4EF",
+    "enableNotifications": false,
+    "enableSiteSettingsShortcut": false,
+    "splashScreenFadeOutDuration": 300,
+    "minSdkVersion": 21,
+    "appVersion": "1",
+    "appVersionCode": 1,
+    "shortcuts": [],
+    "isChromeOSOnly": false,
+    "isMetaQuest": false
+  },
+  "signingKeyAlias": "probe-twa",
+  "variants": [
+    {
+      "id": "control",
+      "packageId": "io.github.fluxthos.probe",
+      "name": "Board probe (control)",
+      "launcherName": "Probe (control)"
+    },
+    {
+      "id": "lumio-id",
+      "packageId": "com.smarttech.lumio",
+      "name": "Board probe (diagnostic)",
+      "launcherName": "Probe (diagnostic)"
+    }
+  ]
+}

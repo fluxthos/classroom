@@ -305,6 +305,7 @@
       }
     }
     const dm = (q) => { try { return window.matchMedia('(display-mode: ' + q + ')').matches; } catch (_) { return null; } };
+    const modes = { standalone: dm('standalone'), fullscreen: dm('fullscreen'), minimalUi: dm('minimal-ui'), browser: dm('browser') };
     return {
       userAgent: n.userAgent,
       platform: n.platform,
@@ -315,8 +316,9 @@
       screen: { width: window.screen.width, height: window.screen.height },
       viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1 },
       visualViewportScale: vv ? vv.scale : null,
-      displayMode: { standalone: dm('standalone'), fullscreen: dm('fullscreen'), minimalUi: dm('minimal-ui'), browser: dm('browser') },
+      displayMode: modes,
       twa: (document.referrer || '').startsWith('android-app://'),
+      launch: Core.classifyLaunch({ referrer: document.referrer, displayMode: modes }),
       href: window.location.href,
       protocol: proto,
       servedAs: proto === 'file:' ? 'file:' : proto === 'https:' ? 'https' : 'http',
@@ -773,7 +775,7 @@
             ['Idioma', 'Language', esc(p.language)],
             ['Viewport CSS · DPR', 'CSS viewport · DPR', `${p.viewport.width} × ${p.viewport.height} · ${p.viewport.dpr}`],
             ['Escala visualViewport', 'visualViewport scale', p.visualViewportScale == null ? 'n/a' : p.visualViewportScale],
-            ['Modo de visualización', 'Display mode', `standalone ${p.displayMode.standalone ? 'sí/yes' : 'no'} · TWA ${p.twa ? 'sí/yes' : 'no'}`],
+            ['Modo de visualización', 'Display mode', `standalone ${p.displayMode.standalone ? 'sí/yes' : 'no'} · TWA ${p.twa ? 'sí/yes' : 'no'}${p.launch ? ` · ${esc(p.launch.kind)}${p.launch.package ? ` · ${esc(p.launch.package)}` : ''}${p.launch.referrerMalformed ? ' · referrer ?' : ''}` : ''}`],
             ['URL', 'location.href', esc(p.href)],
             ['Servido como', 'Served as', `${esc(p.servedAs)} · ${p.isSecureContext ? 'contexto seguro / secure context' : 'sin contexto seguro / not secure'}`],
             ['Coincide /am30|smartemb/', 'UA matches /am30|smartemb/', p.uaIqMatch ? 'sí / yes' : 'no'],

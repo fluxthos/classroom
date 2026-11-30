@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# build.sh - build the two diagnostic probe TWA APKs (control, lumio-id) with bubblewrap into tools/probe-twa/out/.
+#
+# Usage: bash tools/probe-twa/build.sh [--doctor | --init-keystore | --help]
+#   (no option)      write build/<variant>/twa-manifest.json from twa.config.json, then per variant
+#                    `bubblewrap update` + `bubblewrap build`, and copy the signed APK to out/<variant>.apk
+#   --doctor         report what is installed and what is missing; builds nothing
+#   --init-keystore  create the signing keystore with keytool (refuses to overwrite an existing one)
+#
+# Prerequisites (nothing here installs them): Node 18+, bubblewrap (npm i -g @bubblewrap/cli). On first run bubblewrap offers
+# to download JDK 17 and the Android command-line tools into ~/.bubblewrap (about 1 GB); or set JAVA_HOME and ANDROID_HOME.
+# The icon https://fluxthos.github.io/classroom/probe/icon-512.png must already be published (bubblewrap downloads it),
+# so push probe/icon-512.png to master and wait for Pages first.
+#
+# Environment:
+#   PROBE_TWA_KEYSTORE            keystore path; default <home>/.classroom-probe-keys/probe-twa.jks (outside the repo)
+#   BUBBLEWRAP_KEYSTORE_PASSWORD  keystore password  } read from the shell, never from a file; bubblewrap
+#   BUBBLEWRAP_KEY_PASSWORD       key password       } and keytool ask when they are unset
+#
+# Diagnostic builds for test boards only: never publish or distribute them (the lumio-id APK carries a third party's package id).
+# Exit: 0 ok | 1 a build step failed | 2 usage or missing keystore | 3 a prerequisite is missing
+set -u
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SELF="$HERE/$(basename "${BASH_SOURCE[0]}")"
+cd "$HERE" || exit 2
+
+ICON_URL="https://fluxthos.github.io/classroom/probe/icon-512.png"
+INSTALL_HINT="install bubblewrap with: npm i -g @bubblewrap/cli
+  It needs a JDK 17 and the Android SDK command-line tools; bubblewrap offers to download both into ~/.bubblewrap on first run.
+  Or install them yourself and set JAVA_HOME and ANDROID_HOME."
+
+die() { code="$1"; shift; echo "build.sh: $*" >&2; exit "$code"; }
+usage() { sed -n '2,/^set -u/p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//'; }
+have() { command -v "$1" >/dev/null 2>&1; }
+file_exists() { node -e 'process.exit(require("fs").existsSync(process.argv[1]) ? 0 : 1)' "$1"; }
+
+need_node() {
+  have node || die 3 "node not found (Node 18 or newer is required)"
+  node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)' || die 3 "Node 18 or newer is required (found $(node -v))"
+}
+
+cmd_doctor() {
+  local missing=0 tools_missing=0 tool path
+  need_node
+  echo "node       $(node -v)"
+  if have bubblewrap; then echo "bubblewrap $(command -v bubblewrap)"; else echo "bubblewrap MISSING"; tools_missing=1; fi
+  for tool in java keytool apksigner-jar; do
+    if path="$(node toolchain.js "$tool" 2>/dev/null)"; then echo "$tool  $path"; else echo "$tool  MISSING (not found via JAVA_HOME, ANDROID_HOME or ~/.bubblewrap/config.json)"; tools_missing=1; fi
+  done
+  local keystore; keystore="$(node write-manifests.js --print keystore)"
+  if file_exists "$keystore"; then echo "keystore   $keystore"; else echo "keystore   absent: $keystore  (bash build.sh --init-keystore)"; missing=1; fi
+  [ -n "${BUBBLEWRAP_KEYSTORE_PASSWORD:-}" ] && echo "BUBBLEWRAP_KEYSTORE_PASSWORD set" || echo "BUBBLEWRAP_KEYSTORE_PASSWORD not set (bubblewrap will ask)"
+  [ -n "${BUBBLEWRAP_KEY_PASSWORD:-}" ] && echo "BUBBLEWRAP_KEY_PASSWORD set" || echo "BUBBLEWRAP_KEY_PASSWORD not set (bubblewrap will ask)"
+  if node -e 'fetch(process.argv[1], { method: "HEAD" }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' "$ICON_URL"; then
+    echo "icon       published: $ICON_URL"
+  else
+    echo "icon       NOT reachable: $ICON_URL (push probe/icon-512.png and wait for Pages)"; missing=1
+  fi
+  [ "$tools_missing" -ne 0 ] && { echo; echo "Toolchain missing: $INSTALL_HINT"; }
+  [ "$tools_missing" -ne 0 ] || [ "$missing" -ne 0 ] && return 3
+  echo "ok"
+}
+
+cmd_init_keystore() {
+  need_node
+  local keytool keystore alias
+  keytool="$(node toolchain.js keytool)" || exit 3
+  keystore="$(node write-manifests.js --print keystore)" || exit 2
+  alias="$(node write-manifests.js --print alias)" || exit 2
+  file_exists "$keystore" && die 2 "keystore already exists: $keystore (a new key invalidates the published fingerprints; move the old one away deliberately)"
+  mkdir -p "$(dirname "$keystore")" || die 2 "cannot create the keystore directory for $keystore"
+  local pass=()
+  [ -n "${BUBBLEWRAP_KEYSTORE_PASSWORD:-}" ] && pass+=(-storepass:env BUBBLEWRAP_KEYSTORE_PASSWORD)
+  [ -n "${BUBBLEWRAP_KEY_PASSWORD:-}" ] && pass+=(-keypass:env BUBBLEWRAP_KEY_PASSWORD)
+  "$keytool" -genkeypair -keystore "$keystore" -alias "$alias" -keyalg RSA -keysize 2048 -validity 10000 \
+    -dname "CN=Probe diagnostic, O=classroom probe" "${pass[@]+"${pass[@]}"}" || die 1 "keytool failed"
+  echo "created $keystore (alias $alias). Keep it outside the repository and back it up: it signs both APKs."
+  echo "next: bash build.sh"
+}
+
+cmd_build() {
+  need_node
+  have bubblewrap || die 3 "bubblewrap not found: $INSTALL_HINT"
+  local keystore; keystore="$(node write-manifests.js --print keystore)" || exit 2
+  file_exists "$keystore" || die 2 "keystore not found: $keystore (create it with: bash build.sh --init-keystore)"
+  node -e 'fetch(process.argv[1], { method: "HEAD" }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' "$ICON_URL" \
+    || die 3 "icon not reachable: $ICON_URL (bubblewrap downloads it; push probe/icon-512.png to master and wait for Pages)"
+
+  node write-manifests.js || die 1 "could not write the manifests"
+  mkdir -p out || die 1 "cannot create out/"
+  local id
+  for id in $(node write-manifests.js --print variants); do
+    echo "== $id"
+    (cd "build/$id" && bubblewrap update --skipVersionUpgrade && bubblewrap build --skipPwaValidation) \
+      || die 1 "bubblewrap failed for $id (output above)"
+    [ -f "build/$id/app-release-signed.apk" ] || die 1 "bubblewrap reported success but build/$id/app-release-signed.apk is missing"
+    cp "build/$id/app-release-signed.apk" "out/$id.apk" || die 1 "cannot copy the APK to out/$id.apk"
+    echo "-> out/$id.apk"
+  done
+  cat <<'EOF'
+
+APKs are in tools/probe-twa/out/. Next (build guide):
+  node tools/probe-twa/update-fingerprints.js                 record the certificate SHA-256 in fingerprints.json
+  node tools/probe-twa/make-assetlinks.js                     write out/assetlinks.json
+  commit that file as .well-known/assetlinks.json in fluxthos/fluxthos.github.io, wait out the Pages cache (10 min)
+  node tools/probe-twa/check-assetlinks.js --url https://fluxthos.github.io/.well-known/assetlinks.json \
+       --apk io.github.fluxthos.probe=tools/probe-twa/out/control.apk --apk com.smarttech.lumio=tools/probe-twa/out/lumio-id.apk
+Test boards only: never publish or distribute these APKs.
+EOF
+}
+
+case "${1:-}" in
+  "") cmd_build ;;
+  --doctor) cmd_doctor ;;
+  --init-keystore) cmd_init_keystore ;;
+  -h|--help) usage ;;
+  *) usage >&2; die 2 "unknown option: $1" ;;
+esac
