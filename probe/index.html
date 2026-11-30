@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sonda SMART Board GX / SMART Board GX probe</title>
+  <title>Sonda SMART Board / SMART Board probe</title>
   <link rel="manifest" href="manifest.json">
   <link rel="stylesheet" href="../design-system/styles.css">
   <link rel="stylesheet" href="probe.css">
@@ -14,7 +14,7 @@
        Copy log lives with the live log (P4). -->
   <header class="probe-head">
     <div class="ds-titlebar acc-teal">
-      <h1 class="ds-titletag">Sonda SMART Board GX</h1>
+      <h1 class="ds-titletag">Sonda SMART Board</h1>
       <p class="probe-head__sub">
         <span class="ds-bi ds-bi--inline ds-bi--on-dark">
           <span class="ds-bi__es" lang="es">Instrumento de campo</span>
@@ -39,20 +39,12 @@
             <span class="ds-bi__en" lang="en">Reset</span>
           </span>
         </button>
-        <button type="button" class="ds-btn ds-btn--board ds-btn--secondary" id="btn-send">
-          <span class="ic ic-upload ic--md" aria-hidden="true"></span>
-          <span class="ds-bi">
-            <span class="ds-bi__es" lang="es">Enviar</span>
-            <span class="ds-bi__en" lang="en">Send</span>
-          </span>
-        </button>
       </div>
     </div>
   </header>
 
-  <!-- Banner stack: received share (H6), imported send settings, another window active -->
+  <!-- Banner stack: received share (H6), another window active -->
   <div id="share-banner" hidden></div>
-  <div id="import-banner" hidden></div>
   <div id="writer-banner" hidden></div>
 
   <!-- P5 Restore banner (shown when a previous visit was found in localStorage) -->

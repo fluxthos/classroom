@@ -1,4 +1,4 @@
-// probe/app.js — UI controller for smart-board-probe v2 (P0 shell … P6 gate; scenarios A, P, H, G, G2 send).
+// probe/app.js — UI controller for smart-board-probe v2 (P0 shell … P6 gate; scenarios A, P, H, G).
 // Markup uses the Classroom design system (ds-*) and Lucide icons (ic ic-*); colours come from tokens only.
 // The page never draws ink: the P pad and the H surfaces only record. Any mark on screen is Overlay's.
 (function () {
@@ -11,12 +11,11 @@
   const TERMINAL = ['pass', 'fail', 'na'];
   const POINTER_EVENTS = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'];
   // evidence.complete inputs, in the order the list shows them
-  const REQ_CODES = ['operator:gxModel', 'scenario:A'].concat(Core.P_REQUIRED.map((id) => 'trial:' + id));
+  const REQ_CODES = ['operator:boardModel', 'scenario:A'].concat(Core.P_REQUIRED.map((id) => 'trial:' + id));
 
   const store = new ProbeStore(null); // storage is attached once the restore banner is resolved
   let ls = null;
   try { ls = window.localStorage; } catch (_) { ls = null; }
-  let settings = Core.createSettings(ls); // device settings (recipient, relay URL, visit code): own key, outlive Reset (AC28)
 
   let activeId = 'A';
   let pendingRestore = null; // { raw, state } | { raw, old: { version, startedAt } } | { raw, error: true }
@@ -34,9 +33,7 @@
     modal: document.getElementById('modal-root'),
     export: document.getElementById('btn-export'),
     reset: document.getElementById('btn-reset'),
-    send: document.getElementById('btn-send'),
     shareBanner: document.getElementById('share-banner'),
-    importBanner: document.getElementById('import-banner'),
     writerBanner: document.getElementById('writer-banner'),
     surface: document.getElementById('surface-root')
   };
@@ -171,9 +168,8 @@
     const pen = state.pen && state.pen.trials ? Object.values(state.pen.trials).some(Core.isPTrialTouched) : false;
     const of = state.overlayFollow;
     const h = of ? Object.values(of.trials || {}).some((t) => t && t.verdict) || Boolean(of.h5g && of.h5g.answer) || Boolean(of.h6 && of.h6.status !== 'idle') : false;
-    const sent = Array.isArray(state.delivery) && state.delivery.length > 0;
     const o = state.operator || {};
-    return any || pen || h || sent || Boolean(o.gxModel || o.browsers);
+    return any || pen || h || Boolean(o.boardModel || o.browsers);
   }
 
   function parseSaved(raw) {
@@ -375,14 +371,13 @@
 
   function stepDone(step) {
     switch (String(step.num)) {
-      case '1': return isTerminalStatus(sc('A').status) && !reqMissing('operator:gxModel');
-      case '1b': return store.state.delivery.length > 0 || Core.P_IDS.some((id) => Core.isPTrialTouched(penTrial(id)));
+      case '1': return isTerminalStatus(sc('A').status) && !reqMissing('operator:boardModel');
       case '2': return pDone(['P1', 'P2', 'P3']);
       case '3': return pDone(['P4']);
       case '4': return pDone(['P5']);
       case '5': return pDone(Core.P_OPTIONAL);
       case '6': return statusOf('H') === 'pass';
-      case '7': return outCount() >= 2;
+      case '7': { const g = sc('G').payload; return Boolean(g && Array.isArray(g.exports) && g.exports.length > 0); }
       default: return false;
     }
   }
@@ -420,7 +415,6 @@
     const step = BILINGUAL.steps.find((s) => String(s.num) === t.dataset.step);
     if (!step) return;
     closeModal();
-    if (step.num === '1b') { openSend(); return; }
     selectScenario(step.targets[0], true);
   };
 
@@ -439,11 +433,11 @@
   const pOptDone = () => Core.P_OPTIONAL.filter((id) => Core.isPTrialTerminal(id, penTrial(id))).length;
   const hOptDone = () => store.state.evidence.optional.done.filter((id) => id[0] === 'H').length;
 
-  // Card A carries the GX model: it is the only GX confirmation (spec v2 §Keep A).
-  function gxBadge() {
-    const model = store.state.operator.gxModel;
-    return reqMissing('operator:gxModel')
-      ? `<span class="ds-badge ds-badge--warning">${ic('triangle-alert', 'sm')}${biInline('Falta modelo GX', 'GX model missing')}</span>`
+  // Card A carries the board model: it is the only board confirmation (spec v2 §Keep A).
+  function boardBadge() {
+    const model = store.state.operator.boardModel;
+    return reqMissing('operator:boardModel')
+      ? `<span class="ds-badge ds-badge--warning">${ic('triangle-alert', 'sm')}${biInline('Falta modelo del tablero', 'Board model missing')}</span>`
       : `<span class="ds-badge ds-badge--success">${ic('circle-check', 'sm')}<span class="probe-mono">${esc(clipText(model.trim(), 28))}</span></span>`;
   }
 
@@ -456,11 +450,11 @@
     const card = (m) => {
       const status = statusOf(m.id);
       const hole = (m.id === 'P' && status !== 'idle' && Core.P_REQUIRED.some((tid) => reqMissing('trial:' + tid)))
-        || (m.id === 'A' && status !== 'idle' && reqMissing('operator:gxModel'));
-      const extra = m.id === 'A' ? gxBadge()
+        || (m.id === 'A' && status !== 'idle' && reqMissing('operator:boardModel'));
+      const extra = m.id === 'A' ? boardBadge()
         : m.id === 'P' ? `<span class="ds-badge">${pReqDone()}/5</span><span class="ds-badge ds-badge--info">${biInline('si hay tiempo', 'if time')} ${pOptDone()}/3</span>`
           : m.id === 'H' ? `<span class="ds-badge ds-badge--info">${hOptDone()}/4</span>`
-            : m.id === 'G' ? `<span class="ds-badge">${ic('upload', 'sm')}${biInline('salida', 'out')} ${outCount()}/2</span>` : '';
+            : '';
       return `<li class="probe-card${hole ? ' probe-card--hole' : ''}" aria-current="${m.id === activeId}">
         <button type="button" class="probe-card__main" data-act="select" data-id="${m.id}"${status === 'running' ? ' aria-busy="true"' : ''}>
           <span class="probe-card__top"><span class="probe-card__letter">${m.id}</span>${bi(m.es, m.en)}${statusIcon(status)}</span>
@@ -471,7 +465,7 @@
     const main = BILINGUAL.scenarios.filter((m) => !m.optional && m.card !== false).map(card).join('');
     const optional = BILINGUAL.scenarios.filter((m) => m.optional && m.card !== false).map(card).join('');
     el.list.innerHTML = `<div class="ds-card ds-card--outline probe-summary">
-        <div class="ds-progress"><span class="t-caption">GX · A · P</span><div class="ds-progress__track" role="progressbar" aria-valuemin="0" aria-valuemax="${REQ_CODES.length}" aria-valuenow="${done}" aria-label="Evidencia: modelo GX, A, P1–P5 / Evidence: GX model, A, P1–P5"><div class="ds-progress__fill" data-pct="${Math.round((done / REQ_CODES.length) * 100)}"></div></div><span>${done}/${REQ_CODES.length}</span></div>
+        <div class="ds-progress"><span class="t-caption">Modelo · A · P</span><div class="ds-progress__track" role="progressbar" aria-valuemin="0" aria-valuemax="${REQ_CODES.length}" aria-valuenow="${done}" aria-label="Evidencia: modelo del tablero, A, P1–P5 / Evidence: board model, A, P1–P5"><div class="ds-progress__fill" data-pct="${Math.round((done / REQ_CODES.length) * 100)}"></div></div><span>${done}/${REQ_CODES.length}</span></div>
         <div class="probe-summary__row"><span class="t-caption">P1–P5</span>${holes}</div>
       </div>
       <ul class="probe-cards" role="list">${main}</ul>
@@ -542,7 +536,7 @@
   function openModal(html, opts) {
     closeModal(true);
     const o = opts || {};
-    el.modal.innerHTML = `<div class="probe-modal${o.sheet ? ' probe-modal--sheet' : ''}"><div class="ds-scrim" data-act="modal-backdrop"><div class="ds-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">${html}</div></div></div>`;
+    el.modal.innerHTML = `<div class="probe-modal"><div class="ds-scrim" data-act="modal-backdrop"><div class="ds-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">${html}</div></div></div>`;
     modalState = { returnFocus: document.activeElement, onClose: o.onClose || null };
     const first = o.focus ? el.modal.querySelector(o.focus) : el.modal.querySelector('button, input, textarea');
     if (first) first.focus();
@@ -609,7 +603,7 @@
     const line = (es, en) => `<li>${biInline(esc(es), esc(en))}</li>`;
     const out = [];
     const trials = codes.filter((c) => /^trial:P\d$/.test(c)).map((c) => c.slice(6));
-    if (codes.includes('operator:gxModel')) out.push(line('Falta el modelo GX (tarjeta A, Ajustes → Acerca de)', 'GX model missing (card A, Settings → About)'));
+    if (codes.includes('operator:boardModel')) out.push(line('Falta el modelo del tablero (tarjeta A, Ajustes → Acerca de)', 'Board model missing (card A, Settings → About)'));
     if (codes.includes('scenario:A')) out.push(line('A sin terminar (o n/a sin motivo)', 'A not terminal (or n/a without a reason)'));
     if (trials.length) out.push(line(`Ensayos sin respuesta (o n/a sin motivo): ${trials.join(', ')}`, `Trials without an answer (or n/a without a reason): ${trials.join(', ')}`));
     return out.join('');
@@ -623,7 +617,7 @@
   // P6 completeness gate
   function openGate() {
     const ev = store.state.evidence;
-    const body = `<p>${biInline('evidence.complete: no — falta el modelo GX, A o P1–P5; no es evidencia GX', 'evidence.complete: no — GX model, A or P1–P5 missing; not GX evidence')}</p>
+    const body = `<p>${biInline('evidence.complete: no — falta el modelo del tablero, A o P1–P5', 'evidence.complete: no — board model, A or P1–P5 missing')}</p>
       <p class="t-small">${biInline('Faltan', 'Missing')}:</p><ul class="probe-list-plain">${missingList(ev.missing)}</ul>
       <p class="t-caption">${optionalLine()}</p>`;
     const foot = `${btn('modal-close', 'Volver', 'Back', { variant: 'secondary' })}${btn('gate-export', 'Exportar de todos modos · evidence.complete: false', 'Export anyway · evidence.complete: false')}`;
@@ -750,12 +744,12 @@
     if (!opts || opts.pane !== false) renderPane(true);
   }
 
-  /* ------------------------------------------------------------------ A: environment and the GX model */
+  /* ------------------------------------------------------------------ A: environment and the board model */
 
-  function gxStateHtml() {
-    return reqMissing('operator:gxModel')
-      ? `${ic('triangle-alert', 'sm')} ${biInline('Sin modelo GX la visita no es evidencia GX.', 'Without a GX model the visit is not GX evidence.')}`
-      : `${ic('circle-check', 'sm')} ${biInline('Modelo GX registrado: confirma el tablero.', 'GX model recorded: it confirms the board.')}`;
+  function boardStateHtml() {
+    return reqMissing('operator:boardModel')
+      ? `${ic('triangle-alert', 'sm')} ${biInline('Sin modelo del tablero la visita no es evidencia.', 'Without a board model the visit is not evidence.')}`
+      : `${ic('circle-check', 'sm')} ${biInline('Modelo del tablero registrado: confirma el tablero.', 'Board model recorded: it confirms the board.')}`;
   }
 
   PANES.A = {
@@ -763,7 +757,7 @@
       const s = sc('A');
       const p = s.payload;
       const o = store.state.operator;
-      const gxMissing = reqMissing('operator:gxModel');
+      const boardMissing = reqMissing('operator:boardModel');
       let result = '';
       if (p) {
         const h = store.state.host;
@@ -786,14 +780,14 @@
             ['getInstalledRelatedApps()', 'getInstalledRelatedApps()', raText]
           ])}`;
       }
-      return `<p class="probe-lead"><span lang="es">Mide el navegador, no lo supone. El modelo GX es obligatorio: es lo único que confirma el tablero.</span><span class="en" lang="en">Measure the browser, do not assume. The GX model is required: it is the only thing that confirms the board.</span></p>
-        <div class="probe-block ${gxMissing ? 'probe-block--warn' : 'probe-block--tinted'}">
-          <h3 class="probe-block__title">${biInline('Modelo GX (obligatorio)', 'GX model (required)')}</h3>
+      return `<p class="probe-lead"><span lang="es">Mide el navegador, no lo supone. El modelo del tablero es obligatorio: es lo único que confirma el tablero.</span><span class="en" lang="en">Measure the browser, do not assume. The board model is required: it is the only thing that confirms the board.</span></p>
+        <div class="probe-block ${boardMissing ? 'probe-block--warn' : 'probe-block--tinted'}">
+          <h3 class="probe-block__title">${biInline('Modelo del tablero (obligatorio)', 'Board model (required)')}</h3>
           <div class="probe-grid2">
-            ${field(['Modelo GX · obligatorio', 'GX model · required'], 'Ajustes → Acerca de / Settings → About', `<input class="ds-input" type="text" data-chg="op-text" data-key="gxModel" value="${esc(o.gxModel)}" placeholder="SBID-GX…" required aria-required="true"${gxMissing ? ' aria-invalid="true"' : ''} aria-describedby="a-gx-state" autocomplete="off" autocapitalize="off" spellcheck="false">`)}
+            ${field(['Modelo del tablero · obligatorio', 'Board model · required'], 'Ajustes → Acerca de / Settings → About', `<input class="ds-input" type="text" data-chg="op-text" data-key="boardModel" value="${esc(o.boardModel)}" placeholder="SBID-MX075-V5" required aria-required="true"${boardMissing ? ' aria-invalid="true"' : ''} aria-describedby="a-board-state" autocomplete="off" autocapitalize="off" spellcheck="false">`)}
             ${field(['¿Chrome y/o app Navegador SMART?', 'Chrome and/or SMART Browser app?'], '', `<input class="ds-input" type="text" data-chg="op-text" data-key="browsers" value="${esc(o.browsers)}" autocomplete="off" spellcheck="false">`)}
           </div>
-          <p class="probe-note" id="a-gx-state" role="status">${gxStateHtml()}</p>
+          <p class="probe-note" id="a-board-state" role="status">${boardStateHtml()}</p>
         </div>
         <div class="probe-row">${btn('a-run', p ? 'Ejecutar de nuevo' : 'Ejecutar A', p ? 'Run again' : 'Run A', { icon: 'play', disabled: s.status === 'running' })}</div>
         ${s.status === 'running' ? notice('Recogiendo datos; getInstalledRelatedApps puede tardar.', 'Collecting data; getInstalledRelatedApps may stall.', 'clock') : ''}
@@ -805,11 +799,11 @@
     store.state.operator[key] = t.value;
     store.updateEvidence();
     store.persist();
-    if (key === 'gxModel') {
-      const missing = reqMissing('operator:gxModel');
+    if (key === 'boardModel') {
+      const missing = reqMissing('operator:boardModel');
       if (missing) t.setAttribute('aria-invalid', 'true'); else t.removeAttribute('aria-invalid');
-      const n = document.getElementById('a-gx-state');
-      if (n) n.innerHTML = gxStateHtml();
+      const n = document.getElementById('a-board-state');
+      if (n) n.innerHTML = boardStateHtml();
       const block = n && n.closest('.probe-block');
       if (block) { block.classList.toggle('probe-block--warn', missing); block.classList.toggle('probe-block--tinted', !missing); }
       renderList();
@@ -1041,7 +1035,7 @@
   function h5gRow() {
     const a = store.state.overlayFollow.h5g;
     const opts = Core.ANSWERS.map((v) => radio('h5g', v, a.answer === v, false, answerWord(v).es, answerWord(v).en, 'data-chg="h5g-ans"')).join('');
-    return `<div class="probe-h-h5"><div>${bi('H5g · ¿Ajustes de GX tiene una opción de lápiz / Overlay automático?', 'Does GX Settings have a pen-pickup / Overlay auto-launch setting?')}</div>
+    return `<div class="probe-h-h5"><div>${bi('H5g · ¿Los ajustes del tablero tienen una opción de lápiz / Overlay automático?', 'Do the board Settings have a pen-pickup / Overlay auto-launch setting?')}</div>
       <div class="probe-h-opts" role="radiogroup" aria-label="H5g">${opts}</div>
       <input class="ds-input" type="text" data-chg="h5g-note" value="${esc(a.note)}" placeholder="ruta de ajustes y valores / settings path and values" autocomplete="off" aria-label="H5g ruta / path"></div>`;
   }
@@ -1748,335 +1742,11 @@
   }
   acts['dock-exit'] = tClose;
 
-  /* ------------------------------------------------------------------ G2: send results (spec v0.4 AC19–AC24, AC27, AC28; UX §17) */
-
-  const sLive = {
-    sharing: false, relay: null, relayTimer: 0, pendingPayload: null, mailHint: false, mailSeen: false, mailError: '', status: null,
-    sumOpen: false, settingsOpen: false, notOfferedOpen: false, testDismissed: false, setErr: '', editTo: false
-  };
-  const HANDED = ['shared', 'opened', 'sent'];
-
-  // salida n/2: (1) exported to Downloads, (2) handed off or sent at least once. Informational only.
-  function outCount() {
-    const g = sc('G').payload;
-    const exported = g && Array.isArray(g.exports) && g.exports.length > 0 ? 1 : 0;
-    return exported + (store.state.delivery.some((d) => HANDED.includes(d.outcome)) ? 1 : 0);
-  }
-
-  const detectFile = () => { try { return new File(['probe'], 'probe.json.txt', { type: 'text/plain' }); } catch (_) { return null; } };
-  const currentChannels = () => Core.offeredChannels({ nav: navigator, file: detectFile(), settings: settings.load() });
-
-  function sendContext() {
-    const x = store.exportPayload();
-    return { x, json: safeJson(x, 2), summary: Core.buildSummary(x), date: String(x.finishedAt).slice(0, 10) };
-  }
-  const subjectOf = (c) => `Probe ${c.x.host.classification} ${c.date} complete=${c.x.evidence.complete}`;
-  const renderSendIfActive = () => { if (activeId === 'G' && !tLive.open) renderPane(true); };
-
-  function openSend() {
-    selectScenario('G');
-    const h = document.getElementById('send-title');
-    if (h) { h.scrollIntoView({ block: 'start' }); h.focus({ preventScroll: true }); }
-  }
-  el.send.addEventListener('click', openSend);
-
-  const OUT_ICON = { ok: 'circle-check', warn: 'info', neutral: 'minus', err: 'circle-alert' };
-  const outcomeClass = (o) => (o === 'shared' || o === 'sent' ? 'ok' : o === 'opened' ? 'warn' : o === 'cancelled' ? 'neutral' : 'err');
-
-  function outcomeLine(channel) {
-    if (channel === 'share' && sLive.sharing) return `<div class="probe-s-ch__out probe-s-ch__out--run">${ic('clock', 'sm')}${biInline('esperando a la app…', 'waiting for the app…')}</div>`;
-    if (channel === 'relay' && sLive.relay) return `<div class="probe-s-ch__out probe-s-ch__out--run">${ic('clock', 'sm')}${biInline('enviando…', 'sending…')} <span class="probe-mono" id="s-relay-count" aria-live="off">0/15 s</span>${btn('s-relay-cancel', 'Cancelar', 'Cancel', { variant: 'secondary', icon: 'x' })}</div>`;
-    const last = store.state.delivery.slice().reverse().find((d) => d.channel === channel);
-    if (!last) return `<div class="probe-s-ch__out probe-s-ch__out--neutral">${ic('circle', 'sm')}${biInline('sin enviar', 'not sent')}</div>`;
-    const cls = outcomeClass(last.outcome);
-    const w = Core.outcomeWord(channel, last.outcome);
-    const hint = channel === 'mailto' && sLive.mailHint && last.outcome === 'opened'
-      ? `<span class="probe-s-ch__hint">${biInline('¿No se abrió nada? Puede que esta pizarra no tenga correo. Prueba Compartir o Copiar resumen.', 'Nothing opened? This board may have no mail app. Try Share or Copy summary.')}</span>` : '';
-    const next = channel === 'relay' && cls === 'err' ? `<span class="probe-s-ch__hint">${biInline('Usa Compartir, Correo o Copiar JSON.', 'Use Share, Email or Copy JSON.')}</span>` : '';
-    const after = channel === 'relay' && last.outcome === 'sent' ? `<span class="probe-s-ch__hint">${biInline('Borra el código de este dispositivo al terminar.', 'Remove the code from this device when done.')}</span>` : '';
-    return `<div class="probe-s-ch__out probe-s-ch__out--${cls}"${channel === 'relay' && cls === 'err' ? ' role="alert"' : ''}>${ic(OUT_ICON[cls], 'sm')}<span lang="es">${esc(w.es)}</span> <span class="en" lang="en">/ ${esc(w.en)}</span> <span class="probe-mono">${hhmm(last.at)}</span>${hint}${next}${after}</div>`;
-  }
-
-  function chanRow(n, key, noteHtml, controlsHtml) {
-    return `<li class="probe-s-ch"><span class="probe-s-ch__n" aria-hidden="true">${n}</span>
-      <div><div class="probe-s-ch__name">${bi(BILINGUAL.channels[key].es, BILINGUAL.channels[key].en)}</div>${noteHtml}</div>
-      <div class="probe-s-ch__btn">${controlsHtml}</div>${outcomeLine(key)}</li>`;
-  }
-
-  function foldHtml(key, open, titleEs, titleEn, stat, bodyHtml) {
-    return `<div class="probe-s__fold"><button type="button" class="probe-s__foldhead" data-act="s-fold" data-key="${key}" aria-expanded="${open}">${ic(open ? 'chevron-down' : 'chevron-right', 'md')}${biInline(titleEs, titleEn)}<span class="stat">${stat}</span></button>${open ? `<div class="probe-s__foldbody">${bodyHtml}</div>` : ''}</div>`;
-  }
-
-  function settingsBodyHtml(st) {
-    let host = '';
-    try { host = st.relayUrl ? new URL(st.relayUrl).host : ''; } catch (_) { host = ''; }
-    return `<div class="probe-s__masked">${biInline('Destinatario', 'Recipient')}: ${st.recipient ? `<span class="probe-mono">${esc(st.recipient)}</span>${btn('s-edit-to', 'Cambiar', 'Change', { variant: 'ghost' })}` : biInline('sin guardar (campo en «Correo con resumen»)', 'not saved (field under “Email summary”)')}</div>
-      <div class="probe-s__set">${field(['Servidor del relay', 'Relay host'], host ? `${host} · guardado / saved` : '', '<input class="ds-input" type="url" id="s-set-url" inputmode="url" placeholder="https://relay.example.com/…" autocomplete="off" autocapitalize="off" spellcheck="false">')}</div>
-      <div class="probe-s__set">${field(['Código de visita', 'Visit code'], st.visitCode ? `${Core.maskCode(st.visitCode)} · guardado / saved` : '', '<input class="ds-input" type="password" id="s-set-code" autocomplete="off" autocapitalize="off" spellcheck="false">')}
-        <button type="button" class="ds-btn ds-btn--secondary probe-s__eyebtn" data-act="s-show-code" aria-pressed="false">${ic('eye', 'md')}${biInline('Mostrar', 'Show')}</button></div>
-      ${sLive.setErr ? `<p class="probe-s__err" role="alert">${esc(sLive.setErr)}</p>` : ''}
-      <div class="probe-row">${btn('s-save-relay', 'Guardar servidor y código', 'Save host and code', { variant: 'secondary', icon: 'save' })}</div>
-      <div class="probe-s__forget">${btn('s-forget', 'Olvidar ajustes de envío', 'Forget send settings', { variant: 'secondary', icon: 'trash-2' })}<span class="note">${biInline('Se borran de este dispositivo.', 'Removed from this device.')}</span></div>`;
-  }
-
-  function sendHtml() {
-    const st = settings.load();
-    const channels = currentChannels();
-    const ctx = sendContext();
-    const rs = store.runState();
-    const RS = { empty: ['VACÍO', 'EMPTY'], partial: ['PARCIAL', 'PARTIAL'], finished: ['COMPLETO', 'FINISHED'] }[rs];
-    const stats = Core.notesStats(ctx.x);
-    const out = outCount();
-    const exported = out > 0 && sc('G').payload && sc('G').payload.exports && sc('G').payload.exports.length > 0;
-    const noneTerminal = Object.keys(store.state.scenarios).every((id) => !isTerminalStatus(sc(id).status));
-    const chars = ctx.summary.length;
-    const req = `${reqDoneCount()}/${REQ_CODES.length}`;
-
-    const shareRow = channels.includes('share')
-      ? chanRow(1, 'share', `<p class="probe-s-ch__note"><span lang="es">JSON completo como <span class="probe-mono">${esc(Core.exportFilename(new Date(), 'json') + '.txt')}</span> → Gmail, Drive, Bluetooth… Quítale «.txt» al guardarlo.</span><span class="en" lang="en">Full JSON as .json.txt (plain text). Drop “.txt” when saving.</span></p>`, btn('s-share', 'Compartir archivo', 'Share file', { icon: 'upload', disabled: sLive.sharing }))
-      : '';
-    const mailControls = st.recipient && !sLive.editTo
-      ? `<div class="probe-s-ch__saved">${biInline('Para', 'To')}: <span class="probe-mono">${esc(st.recipient)}</span> · ${biInline('guardado en este dispositivo', 'saved on this device')} ${btn('s-edit-to', 'Cambiar', 'Change', { variant: 'ghost' })}</div>`
-      : `<div class="probe-s-ch__fields">${field(['Para', 'To'], '', `<input class="ds-input" type="email" id="s-to" inputmode="email" autocapitalize="off" autocomplete="email" spellcheck="false" placeholder="you@example.com" value="${esc(st.recipient)}"${sLive.mailError ? ' aria-invalid="true" aria-describedby="s-mail-err"' : ''}>`)}${btn('s-save-to', 'Guardar', 'Save', { variant: 'secondary' })}</div>`;
-    const mailRow = chanRow(2, 'mailto', `<p class="probe-s-ch__note"><span lang="es">Sin adjunto: solo el resumen. El JSON completo queda en Descargas.</span><span class="en" lang="en">No attachment: summary only. The full JSON stays in Downloads.</span></p>${mailControls}${sLive.mailError ? `<p class="probe-s__err" id="s-mail-err" role="alert">${esc(sLive.mailError)}</p>` : ''}`, btn('s-mail', 'Abrir correo', 'Open mail', { icon: 'link' }));
-    let relayHost = '';
-    try { relayHost = st.relayUrl ? new URL(st.relayUrl).host : ''; } catch (_) { relayHost = ''; }
-    const relayRow = channels.includes('relay')
-      ? chanRow(3, 'relay', `<p class="probe-s-ch__note"><span lang="es">Servidor: <span class="probe-mono">${esc(relayHost)}</span> · código guardado ${Core.maskCode(st.visitCode)}. Reenvía a tu correo; pide confirmar antes.</span><span class="en" lang="en">Forwards to your email. Asks you to confirm first.</span></p>`, btn('s-relay', 'Enviar al relay', 'Send to relay', { icon: 'upload', disabled: Boolean(sLive.relay) }))
-      : '';
-
-    const notOffered = [];
-    if (!channels.includes('share')) notOffered.push(biInline('Compartir archivo', 'Share file'));
-    if (!channels.includes('relay')) notOffered.push(biInline('Relay (sin configurar)', 'Relay (not configured)'));
-    const deliveries = store.state.delivery.map((d, i) => {
-      const w = Core.outcomeWord(d.channel, d.outcome);
-      const cls = outcomeClass(d.outcome);
-      return `<li class="probe-s__dl-row"><time datetime="${esc(d.at)}">${hhmm(d.at)}</time><span>${bi(BILINGUAL.channels[d.channel].es, BILINGUAL.channels[d.channel].en)}</span><span>${ic(OUT_ICON[cls], 'sm')}${biInline(esc(w.es), esc(w.en))}</span>${check('arr' + i, d.confirmed === true, false, 'Llegó a mi bandeja', 'Arrived in my inbox', `data-chg="s-arrived" data-i="${i}"`)}</li>`;
-    }).join('');
-
-    return `<h3 class="probe-s__title" id="send-title" tabindex="-1">② ${biInline('Enviar resultados', 'Send results')} <span class="ds-chip probe-chip">${biInline('salida', 'out')} <strong class="probe-count">${out}/2</strong></span></h3>
-      <div class="probe-s">
-        <div class="probe-s__runline"><span lang="es">Se envía el estado actual: <b>${RS[0]}</b> · modelo GX, A, P1–P5 ${req} · evidence.complete: ${ctx.x.evidence.complete ? 'sí' : 'no'}</span><span class="en" lang="en">This sends the current state: <b>${RS[1]}</b> · GX model, A, P1–P5 ${req} · evidence.complete: ${ctx.x.evidence.complete ? 'yes' : 'no'}</span></div>
-        ${noneTerminal && !sLive.testDismissed ? `<div class="probe-s__test"><div class="txt"><span lang="es">¿Sin tarjeta? Prueba el envío ahora (30 s): enviará un resumen vacío.</span><span class="en" lang="en">No flash card? Test the send path now (30 s): it sends an empty summary.</span></div>${btn('s-test', 'Probar envío', 'Test send', { icon: 'upload' })}${btn('s-test-dismiss', 'Ocultar', 'Dismiss', { variant: 'ghost' })}</div>` : ''}
-        ${!exported ? `<div class="probe-s__hint"><div class="txt"><span lang="es">Aún no exportaste: Descargas es tu copia de seguridad.</span><span class="en" lang="en">You have not exported yet: Downloads is your backup.</span></div>${btn('g-export', 'Exportar primero', 'Export first', { variant: 'secondary', icon: 'download' })}</div>` : ''}
-        <ul class="probe-s__chans" role="list">${shareRow}${mailRow}${relayRow}</ul>
-        <div class="probe-s__warn"><span lang="es">Las notas se envían tal cual. No escribas nombres de alumnos.</span><span class="en" lang="en">Notes are sent as typed. No student names.</span><span class="probe-mono">(${stats.count} · ${stats.chars})</span></div>
-        <div class="probe-s__sumhead"><h4 class="probe-s__lbl">${biInline('Resumen', 'Summary')}</h4><span class="probe-s__count${chars > 1500 ? ' probe-s__count--over' : ''}">${chars} / 1500</span>
-          <span class="grow"></span>${btn('s-copy-short', 'Copiar corto', 'Copy short', { variant: 'secondary', icon: 'clipboard-list' })}${btn('s-sum-toggle', sLive.sumOpen ? 'Contraer' : 'Expandir', sLive.sumOpen ? 'Collapse' : 'Expand', { variant: 'ghost' })}${btn('s-big', 'Ver grande', 'Show large', { variant: 'ghost', icon: 'maximize' })}</div>
-        <pre class="probe-s__pre${sLive.sumOpen ? ' probe-s__pre--full' : ''}" tabindex="0">${esc(ctx.summary)}</pre>
-        <div role="status" class="probe-s__status">${sLive.status ? biInline(esc(sLive.status.es), esc(sLive.status.en)) : ''}</div>
-        <h4 class="probe-s__lbl">${biInline('Siempre disponible', 'Always available')}</h4>
-        <div class="probe-s__fallbacks">${btn('g-export', 'Exportar JSON', 'Export JSON', { icon: 'download' })}${btn('g-copy-json', 'Copiar JSON', 'Copy JSON', { variant: 'secondary', icon: 'clipboard-list' })}${btn('s-copy-short', 'Copiar registro corto', 'Copy short log', { variant: 'secondary', icon: 'clipboard-list' })}${btn('g-copy-log', 'Copiar registro', 'Copy log', { variant: 'secondary', icon: 'clipboard-list' })}</div>
-        <h4 class="probe-s__lbl">${biInline('Envíos', 'Sends')}</h4>
-        ${deliveries ? `<ul class="probe-s__dl" role="list">${deliveries}</ul>` : `<p class="probe-s__dl-empty">${biInline('sin envíos todavía', 'no sends yet')}</p>`}
-        ${foldHtml('settingsOpen', sLive.settingsOpen, 'Ajustes de envío', 'Send settings', `${biInline('destinatario', 'recipient')} ${st.recipient ? '✓' : '✗'} · relay ${st.relayUrl && st.visitCode ? '✓' : '✗'}`, settingsBodyHtml(st))}
-        ${foldHtml('notOfferedOpen', sLive.notOfferedOpen, 'Canales no disponibles aquí', 'Channels not offered here', '', notOffered.length ? notOffered.map((x) => `<p>${x}</p>`).join('') : `<p>${biInline('ninguno', 'none')}</p>`)}
-      </div>`;
-  }
-
-  // polite outcome text: shown once, then cleared (the row keeps the outcome line)
-  function flashStatus(w) {
-    sLive.status = w;
-    setTimeout(() => { sLive.status = null; const n = document.querySelector('.probe-s__status'); if (n) n.textContent = ''; }, 6000);
-  }
-
-  // one result per attempt: stored in delivery[], logged (never the code, never the URL path), shown on the row
-  function sendResult(channel, outcome) {
-    store.addDelivery({ channel, outcome });
-    const w = Core.outcomeWord(channel, outcome);
-    const ch = BILINGUAL.channels[channel];
-    if (outcome !== 'cancelled') say(`${ch.es}: ${w.es}`, `${ch.en}: ${w.en}`, /^(error|failed)/.test(outcome) ? 'warn' : 'info');
-    flashStatus(w);
-    refresh();
-    renderSendIfActive();
-  }
-
-  acts['s-fold'] = (t) => { sLive[t.dataset.key] = !sLive[t.dataset.key]; renderPane(true); };
-  acts['s-sum-toggle'] = () => { sLive.sumOpen = !sLive.sumOpen; renderPane(true); };
-  acts['s-edit-to'] = () => { sLive.editTo = true; sLive.mailError = ''; renderPane(true); const f = document.getElementById('s-to'); if (f) f.focus(); };
-  acts['s-test-dismiss'] = () => { sLive.testDismissed = true; renderPane(true); };
-  acts['s-show-code'] = (t) => {
-    const input = document.getElementById('s-set-code');
-    if (!input) return;
-    const show = input.type === 'password';
-    input.type = show ? 'text' : 'password';
-    t.setAttribute('aria-pressed', String(show));
-  };
-
-  acts['s-save-to'] = () => {
-    const f = document.getElementById('s-to');
-    const v = f ? f.value.trim() : '';
-    try { settings.save({ recipient: v }); sLive.mailError = ''; sLive.editTo = false; say('Destinatario guardado en este dispositivo', 'Recipient saved on this device'); }
-    catch (e) { sLive.mailError = 'Escribe una dirección válida / Write a valid address'; }
-    renderPane(true);
-    const b = el.pane.querySelector('[data-act="s-mail"]');
-    if (b && !sLive.mailError) b.focus();
-  };
-
-  acts['s-save-relay'] = () => {
-    const url = (document.getElementById('s-set-url').value || '').trim();
-    const code = (document.getElementById('s-set-code').value || '').trim();
-    const patch = {};
-    if (url) patch.relayUrl = url;
-    if (code) patch.visitCode = code;
-    if (!Object.keys(patch).length) { sLive.setErr = 'Escribe el servidor y el código / Type the host and the code'; renderPane(true); return; }
-    try { settings.save(patch); sLive.setErr = ''; say('Ajustes de envío guardados (servidor y código)', 'Send settings saved (host and code)'); }
-    catch (e) { sLive.setErr = 'No se pudo guardar / Could not save: ' + e.message; }
-    refresh();
-    renderPane(true);
-  };
-
-  acts['s-forget'] = () => {
-    const body = `<p>${biInline('Se borran de este dispositivo: destinatario, servidor y código.', 'Removed from this device: recipient, host and code.')}</p>`;
-    const foot = `${btn('modal-close', 'Cancelar', 'Cancel', { variant: 'ghost' })}${btn('s-forget-confirm', 'Olvidar', 'Forget', { variant: 'danger' })}`;
-    openModal(dialogShell('Olvidar ajustes de envío', 'Forget send settings', body, foot), { focus: '[data-act="modal-close"].ds-btn' });
-  };
-  acts['s-forget-confirm'] = () => {
-    closeModal(true);
-    settings.forget();
-    sLive.setErr = ''; sLive.editTo = false; sLive.mailError = '';
-    say('Ajustes de envío olvidados', 'Send settings forgotten');
-    refresh();
-    renderSendIfActive();
-  };
-
-  acts['s-share'] = async () => {
-    if (sLive.sharing) return;
-    const c = sendContext();
-    const f = Core.buildShareFile(c.json, new Date());
-    let file = null;
-    try { file = new File([f.content], f.name, { type: f.type }); } catch (_) { file = null; }
-    if (!file || !navigator.canShare || !navigator.canShare({ files: [file] })) { sendResult('share', 'error: NotSupportedError'); return; }
-    sLive.sharing = true;
-    renderSendIfActive();
-    const outcome = await Core.runShare(navigator, { file, text: c.summary, title: subjectOf(c) });
-    sLive.sharing = false;
-    sendResult('share', outcome);
-  };
-
-  acts['s-mail'] = () => {
-    const input = document.getElementById('s-to');
-    const to = input ? input.value.trim() : settings.load().recipient;
-    const c = sendContext();
-    const m = Core.buildMailto({ to, summary: c.summary, classification: c.x.host.classification, date: c.date, complete: c.x.evidence.complete });
-    if (m.error) {
-      sLive.mailError = 'Escribe una dirección válida / Write a valid address';
-      renderPane(true);
-      const f = document.getElementById('s-to');
-      if (f) f.focus();
-      return;
-    }
-    if (to !== settings.load().recipient) { try { settings.save({ recipient: to }); } catch (_) { /* send anyway */ } }
-    sLive.mailError = ''; sLive.editTo = false; sLive.mailHint = false; sLive.mailSeen = false;
-    const a = document.createElement('a');
-    a.href = m.url;
-    a.rel = 'noopener';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    sendResult('mailto', 'opened');
-    setTimeout(() => { if (!sLive.mailSeen) { sLive.mailHint = true; renderSendIfActive(); } }, 2200);
-  };
-
-  acts['s-relay'] = () => {
-    const st = settings.load();
-    if (!st.relayUrl || !st.visitCode) return;
-    const c = sendContext();
-    const payload = Core.compactRelayPayload(c.x);
-    let d;
-    try { d = Core.describeRelayConfirm({ relayUrl: st.relayUrl, visitCode: st.visitCode, payload }); }
-    catch (_) { say('No se pudo preparar el envío al relay', 'Could not prepare the relay send', 'warn'); return; }
-    sLive.pendingPayload = payload;
-    const prev = store.state.delivery.filter((x) => x.channel === 'relay' && x.outcome === 'sent').pop();
-    const kb = (d.bytes / 1024).toFixed(1);
-    const stats = Core.notesStats(c.x);
-    const body = `<dl class="probe-s__kv"><dt>${biInline('Servidor', 'Host')}</dt><dd>${esc(d.host)}</dd><dt>${biInline('Tamaño', 'Size')}</dt><dd>${kb} KB · ${biInline('compacto: sin cronologías', 'compact: no timelines')}</dd>
-        <dt>${biInline('Contiene', 'Contains')}</dt><dd>${biInline(`huella, estados A, P, G y H, respuestas, estadísticas, notas (${stats.count})`, `fingerprint, A, P, G and H statuses, answers, stats, notes (${stats.count})`)}</dd></dl>
-      <p id="p9-contents">${biInline('Las notas van tal cual. No escribas nombres de alumnos.', 'Notes go as typed. No student names.')}</p>
-      <details class="probe-s__details"><summary>${biInline('Ver contenido', 'View payload')}</summary><pre class="probe-dump" tabindex="0">${esc(d.preview)}</pre></details>
-      ${prev ? `<p>${biInline(`Ya enviado a las ${hhmm(prev.at)}`, `Already sent at ${hhmm(prev.at)}`)}</p>` : ''}`;
-    const foot = `${btn('modal-close', 'Cancelar', 'Cancel', { variant: 'ghost' })}${btn('s-relay-confirm', `Enviar · ${kb} KB`, `Send · ${kb} KB`)}`;
-    openModal(dialogShell('¿Enviar al relay?', 'Send to relay?', body, foot), { focus: '[data-act="modal-close"].ds-btn' });
-    const dlg = el.modal.querySelector('.ds-dialog');
-    if (dlg) dlg.setAttribute('aria-describedby', 'p9-contents');
-  };
-
-  acts['s-relay-confirm'] = async () => {
-    closeModal(true);
-    const st = settings.load();
-    const payload = sLive.pendingPayload;
-    sLive.pendingPayload = null;
-    if (!st.relayUrl || !st.visitCode || !payload) return;
-    const ctrl = new AbortController();
-    sLive.relay = { ctrl, t0: Date.now() };
-    sLive.relayTimer = setInterval(() => setText('s-relay-count', `${Math.min(15, Math.floor((Date.now() - sLive.relay.t0) / 1000))}/15 s`), 500);
-    renderSendIfActive();
-    const outcome = await Core.sendRelay({ fetchImpl: (u, i) => fetch(u, i), relayUrl: st.relayUrl, visitCode: st.visitCode, payload, signal: ctrl.signal });
-    clearInterval(sLive.relayTimer);
-    sLive.relay = null;
-    sendResult('relay', outcome);
-  };
-  acts['s-relay-cancel'] = () => { if (sLive.relay) sLive.relay.ctrl.abort(); };
-
-  // channel-free test: the first channel that needs no typing, else the mail field
-  acts['s-test'] = () => {
-    const chans = currentChannels();
-    if (chans.includes('share')) { acts['s-share'](); return; }
-    if (chans.includes('relay')) { acts['s-relay'](); return; }
-    if (settings.load().recipient) { acts['s-mail'](); return; }
-    sLive.mailError = 'Escribe una dirección para la prueba / Type an address for the test';
-    renderPane(true);
-    const f = document.getElementById('s-to');
-    if (f) f.focus();
-  };
-
-  acts['s-arrived'] = (t) => { store.confirmDelivery(Number(t.dataset.i), t.checked); say(t.checked ? 'Envío marcado como llegado' : 'Marca de llegada quitada', t.checked ? 'Send marked as arrived' : 'Arrived tick removed'); };
-
-  acts['s-copy-short'] = async () => {
-    const ok = await copyText(Core.buildSummary(store.exportPayload()));
-    flashStatus(ok ? { es: 'copiado', en: 'copied' } : { es: 'No se pudo copiar: selecciona el texto del resumen', en: 'Could not copy: select the summary text' });
-    if (!ok) sLive.sumOpen = true;
-    say(ok ? 'Resumen copiado' : 'No se pudo copiar el resumen', ok ? 'Summary copied' : 'Could not copy the summary', ok ? 'info' : 'warn');
-    renderSendIfActive();
-  };
-
-  // P10: summary in large type for photographing the glass. A fallback, not a channel: no outcome is recorded.
-  acts['s-big'] = () => {
-    const body = `<pre class="probe-s__big" tabindex="0">${esc(Core.buildSummary(store.exportPayload()))}</pre>`;
-    const foot = btn('modal-close', 'Cerrar', 'Close', { variant: 'secondary' });
-    openModal(dialogShell('Resumen', 'Summary', body, foot), { sheet: true, focus: '[data-act="modal-close"].ds-btn' });
-  };
-
-  /* ---- send settings imported from a private link's #fragment (OQ12): saves, cleans the address bar, sends nothing */
-
-  let importedHost = null;
-
-  function importSendSettings() {
-    const imp = Core.importFragment(window.location.hash, window.location.href);
-    if (!imp) return;
-    try { window.history.replaceState(null, '', imp.cleanedUrl); } catch (_) { /* ignore */ }
-    try {
-      settings.save({ relayUrl: imp.relayUrl, visitCode: imp.visitCode });
-      importedHost = new URL(imp.relayUrl).host;
-      store.log(L('Ajustes de envío importados (servidor ' + importedHost + ')', 'Send settings imported (host ' + importedHost + ')'));
-    } catch (_) {
-      store.log(L('No se pudieron guardar los ajustes de envío importados', 'Imported send settings could not be saved'), 'warn');
-    }
-  }
-
-  function renderImportBanner() {
-    if (!importedHost) { el.importBanner.hidden = true; el.importBanner.innerHTML = ''; return; }
-    el.importBanner.hidden = false;
-    el.importBanner.innerHTML = `<div class="ds-banner" role="status">${ic('info', 'lg')}<div class="ds-banner__text"><span lang="es">Ajustes de envío importados · servidor ${esc(importedHost)} · código ••••• · la dirección se limpió</span><span class="ds-banner__en" lang="en">Send settings imported · host ${esc(importedHost)} · code ••••• · the address bar was cleaned</span></div><div class="probe-banner-actions">${btn('import-ok', 'Entendido', 'Understood', { variant: 'secondary' })}</div></div>`;
-  }
-  acts['import-ok'] = () => { importedHost = null; renderImportBanner(); };
-
   /* ------------------------------------------------------------------ global wiring */
 
   function resetSceneState() {
     gShowJson = false;
     tLive.h6Na = false;
-    Object.assign(sLive, { status: null, mailHint: false, mailError: '', sumOpen: false, settingsOpen: false, notOfferedOpen: false, testDismissed: false, setErr: '', editTo: false });
   }
 
   function onKeydown(e) {
@@ -2084,7 +1754,6 @@
       if (tLive.open) { e.preventDefault(); if (tLive.running) tStop(); else tClose(); return; }
       if (modalState) { e.preventDefault(); closeModal(); return; }
     }
-    if (e.key === 'Enter' && e.target && e.target.id === 's-to') { e.preventDefault(); acts['s-save-to'](); return; }
     if (e.key === 'Tab' && modalState) {
       const nodes = Array.from(el.modal.querySelectorAll('button:not([disabled]), input, textarea'));
       if (!nodes.length) return;
@@ -2102,8 +1771,6 @@
     store.log(L('Visita iniciada', 'Visit started'));
     pendingShare = readShareList();
     takeShareFromUrl();
-    importSendSettings();
-    store.log(Core.channelsLine(currentChannels())); // first paint: channels offered (AC27, OQ10)
     claimWriter();
 
     document.addEventListener('click', (e) => {
@@ -2117,8 +1784,7 @@
     document.addEventListener('change', onChange);
     document.addEventListener('input', (e) => { if (e.target.type === 'text' || e.target.tagName === 'TEXTAREA') onChange(e); });
     document.addEventListener('keydown', onKeydown);
-    document.addEventListener('visibilitychange', () => { sLive.mailSeen = true; say(`Pestaña: ${document.visibilityState}`, `Tab: ${document.visibilityState}`); });
-    window.addEventListener('blur', () => { sLive.mailSeen = true; });
+    document.addEventListener('visibilitychange', () => { say(`Pestaña: ${document.visibilityState}`, `Tab: ${document.visibilityState}`); });
     window.addEventListener('storage', (e) => { if (e.key === WRITER_KEY && e.newValue && e.newValue !== windowId) { writerLost = true; store.storage = null; renderWriterBanner(); } });
     window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); tLive.install = e; if (activeId === 'H' && !tLive.open) renderPane(true); });
 
@@ -2128,7 +1794,6 @@
     setInterval(tickClock, 1000);
     renderBanner();
     renderShareBanner();
-    renderImportBanner();
     refresh();
     renderLog();
     selectScenario('A');

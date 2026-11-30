@@ -23,7 +23,7 @@ const ANSWERED = {
 
 function completeStore(storage) {
   const s = new ProbeStore(storage || mockStorage());
-  s.state.operator.gxModel = 'SBID-GX165-V3';
+  s.state.operator.boardModel = 'SBID-MX075-V5';
   s.setScenarioResult('A', 'pass', { ua: 'x' });
   for (const [id, t] of Object.entries(ANSWERED)) s.setPenTrial(id, t);
   return s;
@@ -39,9 +39,9 @@ describe('AC2 — classifier: Android Chrome in desktop-site mode', () => {
   it('aarch64 platform counts too; case does not matter', () => {
     assert.equal(core.classifyHost({ userAgent: desktopUa, platform: 'linux AARCH64', maxTouchPoints: 10 }).classification, 'android-desktop-ua');
   });
-  it('a real Android UA is unchanged (gx-android)', () => {
-    const r = core.classifyHost({ userAgent: 'Mozilla/5.0 (Linux; Android 13; SBID-GX165) AppleWebKit/537.36 Chrome/157.0.0.0 Safari/537.36', platform: 'Linux armv81', maxTouchPoints: 5, screenWidth: 1920, screenHeight: 1080 });
-    assert.equal(r.classification, 'gx-android');
+  it('a real Android UA is unchanged (android-touch)', () => {
+    const r = core.classifyHost({ userAgent: 'Mozilla/5.0 (Linux; Android 13; SBID-MX075) AppleWebKit/537.36 Chrome/157.0.0.0 Safari/537.36', platform: 'Linux armv81', maxTouchPoints: 5, screenWidth: 1920, screenHeight: 1080 });
+    assert.equal(r.classification, 'android-touch');
   });
   it('desktop Linux on x86, or an arm platform with no touch, is not android-desktop-ua', () => {
     assert.equal(core.classifyHost({ userAgent: desktopUa, platform: 'Linux x86_64', maxTouchPoints: 5 }).classification, 'other');
@@ -49,26 +49,28 @@ describe('AC2 — classifier: Android Chrome in desktop-site mode', () => {
   });
 });
 
-describe('AC3 — evidence.complete (v2 rule: GX model + A + P1–P5)', () => {
+describe('AC3 — evidence.complete (v2 rule: board model + A + P1–P5)', () => {
   it('all present → true, nothing missing', () => {
     const ev = computeEvidenceComplete(completeStore().state);
     assert.equal(ev.complete, true);
     assert.deepEqual(ev.missing, []);
   });
-  it('missing GX model → false; a non-GX model text does not count', () => {
+  it('missing board model → false; a text that is no model does not count', () => {
     const s = completeStore();
-    s.state.operator.gxModel = '';
+    s.state.operator.boardModel = '';
     let ev = computeEvidenceComplete(s.state);
     assert.equal(ev.complete, false);
-    assert.deepEqual(ev.missing, ['operator:gxModel']);
-    s.state.operator.gxModel = 'iQ 4 board';
-    assert.deepEqual(computeEvidenceComplete(s.state).missing, ['operator:gxModel']);
-    for (const ok of ['SBID-GX165-V3', 'sbid gx 175', 'GX165', 'gx']) {
-      s.state.operator.gxModel = ok;
+    assert.deepEqual(ev.missing, ['operator:boardModel']);
+    s.state.operator.boardModel = 'iQ 4 board';
+    assert.deepEqual(computeEvidenceComplete(s.state).missing, ['operator:boardModel']);
+    s.state.operator.boardModel = 'MAX board';
+    assert.deepEqual(computeEvidenceComplete(s.state).missing, ['operator:boardModel']);
+    for (const ok of ['SBID-MX075-V5', 'SBID-GX165-V3', 'sbid gx 175', 'GX165', 'MX075', 'MX (V5)']) {
+      s.state.operator.boardModel = ok;
       assert.equal(computeEvidenceComplete(s.state).complete, true, ok);
     }
   });
-  it('the host classification no longer decides: GX is confirmed only by the model', () => {
+  it('the host classification no longer decides: the board is confirmed only by the model', () => {
     const s = completeStore();
     s.state.host.classification = 'windows-desktop';
     assert.equal(computeEvidenceComplete(s.state).complete, true);
@@ -252,7 +254,7 @@ describe('AC6 — P7 import keeps metadata only', () => {
     s.log('P7: imported image/png 40×30 (metadata only)');
     assert.deepEqual(Object.keys(s.state.pen.trials.P7.file).sort(), Object.keys(meta).sort());
     const b64 = Buffer.from(bytes).toString('base64').slice(0, 16);
-    for (const text of [JSON.stringify(s.state), JSON.stringify(s.exportPayload()), JSON.stringify(s.state.log), ...st.keys().map((k) => st.getItem(k)), JSON.stringify(core.compactRelayPayload(s.exportPayload()))]) {
+    for (const text of [JSON.stringify(s.state), JSON.stringify(s.exportPayload()), JSON.stringify(s.state.log), ...st.keys().map((k) => st.getItem(k))]) {
       assert.doesNotMatch(text, /IHDR|"bytes"|dataUrl|data:image/);
       assert.ok(!text.includes(b64), 'base64 of the image');
     }

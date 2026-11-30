@@ -10,14 +10,14 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
 
   const TERMINAL = ['pass', 'fail', 'na'];
-  const SCHEMA_VERSION = '0.2.0';
-  const SCHEMA_RE = /^0\.2\./;
+  const SCHEMA_VERSION = '0.3.0';
+  const SCHEMA_RE = /^0\.3\./;
   const STORAGE_KEY = 'smart-board-probe:last';
 
   // Single source for every operator-facing string that is data (script, scenario names, trials, statuses).
   // Spanish first, English second (AC9).
   const BILINGUAL = {
-    title: { es: 'Sonda SMART Board GX', en: 'SMART Board GX probe' },
+    title: { es: 'Sonda SMART Board', en: 'SMART Board probe' },
     subtitle: { es: 'Instrumento de campo', en: 'Field instrument' },
     exportJson: { es: 'Exportar JSON', en: 'Export JSON' },
     copyLog: { es: 'Copiar registro', en: 'Copy log' },
@@ -50,7 +50,6 @@
       { id: 'A', es: 'Entorno', en: 'Environment', required: true },
       { id: 'P', es: 'Ruta del lápiz', en: 'Pen path', required: true },
       { id: 'G', es: 'Almacenamiento y exportar', en: 'Storage and export', required: false },
-      { id: 'G2', es: 'Enviar resultados', en: 'Send results', required: false, card: false },
       { id: 'H', es: 'Overlay sigue al contenido', en: 'Overlay follows content', required: false, optional: true }
     ],
     // Scenario P (spec v2 §Add). `ask` lists the questions asked after Stop; P4 has none (≥ 1 event makes it terminal).
@@ -105,11 +104,8 @@
     },
     steps: [
       { num: 1, targets: ['A'],
-        es: 'Abre esta página en el navegador del tablero, no en un portátil. Ejecuta A y escribe el modelo GX (Ajustes → Acerca de, SBID-GX…).',
-        en: 'Open this page in the board’s browser, not on a laptop. Run A and type the GX model (Settings → About, SBID-GX…).' },
-      { num: '1b', targets: ['G2'],
-        es: 'Toca Enviar resultados y haz la prueba de envío (resumen vacío); anota qué canales ofrece la página. Si ninguno funciona, planea Exportar JSON y Copiar JSON (paso 7).',
-        en: 'Tap Send results and run the test send (empty summary); note which channels the page offers. If none works, plan for Export JSON and Copy JSON (step 7).' },
+        es: 'Abre esta página en el navegador del tablero, no en un portátil. Ejecuta A y escribe el modelo del tablero (Ajustes → Acerca de, p. ej. SBID-MX075-V5).',
+        en: 'Open this page in the board’s browser, not on a laptop. Run A and type the board model (Settings → About, e.g. SBID-MX075-V5).' },
       { num: 2, targets: ['P'],
         es: 'P1–P3 con Overlay cerrado: escribe en el panel con la punta fina, la punta gruesa y el lápiz inclinado más de 45°. Tras Parar, responde si Overlay se abrió solo.',
         en: 'P1–P3 with Overlay closed: write on the pad with the thin nib, the thick nib, and the pen tilted over 45°. After Stop, answer whether Overlay opened by itself.' },
@@ -125,37 +121,14 @@
       { num: 6, targets: ['H'],
         es: 'Si hay tiempo: H3 y H3b con Overlay ON. Marca junto a la fila 08, arrastra al menos 400 px en una dirección y no toques Restablecer. Luego H5g (ajuste del lápiz) y H6 (Compartir desde Overlay).',
         en: 'If time: H3 and H3b with Overlay ON. Mark beside row 08, drag at least 400 px in one direction and do not press Reset. Then H5g (pen setting) and H6 (Share from Overlay).' },
-      { num: 7, targets: ['G', 'G2'],
-        es: 'Exporta el JSON y luego Enviar resultados (Compartir → tu correo o Drive; o Correo con resumen). Copia el registro. Deja la pestaña abierta hasta que el archivo esté en Descargas y el envío diga «entregado» (compartir, correo) o «enviado» (solo relay), o tengas el resumen en tu bandeja. Marca «Llegó» cuando lo veas.',
-        en: 'Export the JSON, then Send results (Share → your email or Drive; or Email summary). Copy the log. Leave the tab open until the file is in Downloads and the send reads “handed” (share, email) or “sent” (relay only), or the summary is in your inbox. Tick “Arrived” once you have seen it.' }
-    ],
-    channels: {
-      share: { es: 'Compartir archivo', en: 'Share file' },
-      mailto: { es: 'Correo con resumen', en: 'Email summary' },
-      relay: { es: 'Relay (opcional)', en: 'Relay (optional)' }
-    },
-    // Only the relay may say "sent": share and mailto only hand the result to another app (spec v0.4).
-    outcome: {
-      shared: { es: 'entregado a la app — comprueba que llegó', en: 'handed to the app — check it arrived' },
-      cancelled: { es: 'cancelado', en: 'cancelled' },
-      opened: { es: 'correo abierto — pulsa Enviar allí', en: 'mail app opened — press Send there' },
-      sent: { es: 'enviado', en: 'sent' },
-      failed: { es: 'falló', en: 'failed' },
-      error: { es: 'error', en: 'error' }
-    },
-    relayFailure: {
-      'wrong-code': { es: 'Rechazado: ¿código de visita incorrecto?', en: 'Rejected: wrong visit code?' },
-      'too-large': { es: 'Demasiado grande para el relay', en: 'Too large for the relay' },
-      'bad-format': { es: 'El relay rechazó el formato', en: 'The relay rejected the format' },
-      'relay-5xx': { es: 'El relay falló (5xx) — prueba más tarde', en: 'Relay error (5xx) — try later' },
-      timeout: { es: 'Sin respuesta en 15 s', en: 'No answer in 15 s' },
-      network: { es: 'Sin conexión o esta red bloquea el servidor', en: 'No connection, or this network blocks the host' },
-      cancelled: { es: 'cancelado', en: 'cancelled' }
-    }
+      { num: 7, targets: ['G'],
+        es: 'Exporta el JSON (o cópialo) y copia el registro. Deja la pestaña abierta hasta que el archivo esté en Descargas o el JSON esté guardado en otro sitio.',
+        en: 'Export the JSON (or copy it) and copy the log. Leave the tab open until the file is in Downloads or the JSON is saved somewhere else.' }
+    ]
   };
 
   // AC2: Android Chrome in desktop-site mode reports an X11 Linux UA but keeps the arm platform string.
-  // GX itself is confirmed only by the GX model the operator types (isGxModel), never by the classifier.
+  // The board itself is confirmed only by the model the operator types (isBoardModel), never by the classifier.
   function classifyHost(info) {
     const ua = (info.userAgent || '').toLowerCase();
     const maxTouchPoints = Number(info.maxTouchPoints || 0);
@@ -184,7 +157,7 @@
     if (isAndroid && isChrome && hasTouch) {
       const isLargeScreen = info.screenWidth >= 1280 || info.screenHeight >= 720;
       return {
-        classification: 'gx-android',
+        classification: 'android-touch',
         confidence: isLargeScreen ? 0.85 : 0.65,
         reason: 'Android Chrome with multi-touch surface'
       };
@@ -209,7 +182,7 @@
     return {
       classification: 'other',
       confidence: 0.5,
-      reason: 'Standard browser environment without GX markers'
+      reason: 'Standard browser environment without board markers'
     };
   }
 
@@ -217,9 +190,10 @@
     return typeof text === 'string' && text.trim().length > 0;
   }
 
-  // GX model as typed on card A (Settings → About): SBID-GX…, or a GX model number.
-  function isGxModel(text) {
-    return typeof text === 'string' && /sbid-?gx|\bgx[\s-]?\d|\bgx\b/i.test(text);
+  // Board model as typed on card A (Settings → About), e.g. SBID-MX075-V5: any SBID-<series><number> text,
+  // or a bare MX / GX model number. Free text such as "iQ 4 board" is not a model.
+  function isBoardModel(text) {
+    return typeof text === 'string' && /sbid-?[a-z]+\d|\b[gm]x[\s-]?\d|\b[gm]x\b/i.test(text);
   }
 
   // Terminal = pass | fail | na, and na only counts with a reason (idle skip-without-reason is not terminal).
@@ -634,16 +608,16 @@
 
   /* ------------------------------------------------------------------ evidence.complete (spec v2 §Completeness) */
 
-  // complete = GX model entered AND A terminal AND P1–P5 terminal. Optional items are reported in `optional`.
+  // complete = board model entered AND A terminal AND P1–P5 terminal. Optional items are reported in `optional`.
   function computeEvidenceComplete(runData) {
     const missing = [];
     const reasons = [];
     const scenarios = runData.scenarios || {};
     const op = runData.operator || {};
 
-    if (!isGxModel(op.gxModel)) {
-      missing.push('operator:gxModel');
-      reasons.push('No GX model (SBID-GX…) entered on card A');
+    if (!isBoardModel(op.boardModel)) {
+      missing.push('operator:boardModel');
+      reasons.push('No board model (e.g. SBID-MX075-V5) entered on card A');
     }
 
     const a = scenarios.A;
@@ -666,43 +640,12 @@
     return { complete: missing.length === 0, missing, reasons, optional: optionalStatus(runData) };
   }
 
-  /* ------------------------------------------------------------------ G2: send results (spec v0.4 AC19–AC24, AC27, AC28) */
-
-  const EMAIL_RE = /^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
-  const TRUNC_LINE = '…truncated; full JSON in Downloads';
-  const MAILTO_BODY_MAX = 1500;
-  const SUMMARY_MAX = 1500;
-  const RELAY_TIMEOUT_MS = 15000;
-  const SETTINGS_KEY = 'smart-board-probe:settings';
-  const DELIVERY_OUTCOME_OK = {
-    share: (o) => o === 'shared' || o === 'cancelled' || /^error: .+/.test(o),
-    mailto: (o) => o === 'opened' || /^error: .+/.test(o),
-    relay: (o) => o === 'sent' || /^failed: .+/.test(o)
-  };
-  const DELIVERY_CHANNELS = Object.keys(DELIVERY_OUTCOME_OK);
+  /* ------------------------------------------------------------------ export helpers */
 
   const clip = (s, n) => {
     const t = String(s == null ? '' : s);
     return t.length > n ? t.slice(0, n - 1) + '…' : t;
   };
-  const oneLine = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
-
-  function parseHttpsUrl(value) {
-    let u;
-    try { u = new URL(String(value)); } catch (_) { throw new Error('relay URL must be a valid https URL'); }
-    if (u.protocol !== 'https:') throw new Error('relay URL must be https');
-    return u;
-  }
-
-  // run state of a visit: finished once A and P are terminal, partial once anything moved, else empty
-  function computeRunState(list) {
-    const items = Array.isArray(list) ? list : [];
-    const terminal = (s) => s === 'pass' || s === 'fail' || s === 'na' || s === 'n/a';
-    const by = {};
-    for (const s of items) by[s.id] = s;
-    if (['A', 'P'].every((id) => by[id] && terminal(by[id].status))) return 'finished';
-    return items.some((s) => s.status && s.status !== 'idle') ? 'partial' : 'empty';
-  }
 
   function exportFilename(date, ext) {
     const d = date || new Date();
@@ -710,322 +653,9 @@
     return `probe-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}.${ext}`;
   }
 
-  function buildShareFile(json, date) {
-    return { name: exportFilename(date, 'json') + '.txt', type: 'text/plain', content: json };
-  }
-
-  const ASK_SHORT = { overlayOpened: 'Overlay opened', passedThrough: 'pass-through', overlayDrew: 'Overlay drew' };
-
-  function penTrialLine(id, t) {
-    if (!t || !isPTrialTouched(t)) return `${id} -`;
-    if (t.na) return `${id} n/a — ${clip(oneLine(t.notes), 40)}`;
-    const bits = [id];
-    const a = t.answers || {};
-    for (const q of P_QUESTIONS[id]) {
-      if (q === 'filePath') bits.push(`path: ${a.filePath ? clip(oneLine(a.filePath), 40) : '-'}`);
-      else bits.push(`${ASK_SHORT[q]}=${a[q] || '-'}`);
-    }
-    const by = (t.stats && t.stats.byType) || {};
-    const ev = (pt) => (by[pt] ? by[pt].events : 0);
-    if (t.stats) {
-      const wh = ['pen', 'touch'].filter((pt) => by[pt] && by[pt].width.median != null).map((pt) => `${pt} ${fmtNum(by[pt].width.median)}×${fmtNum(by[pt].height.median)}`);
-      bits.push(`pen ${ev('pen')} touch ${ev('touch')}${wh.length ? ' w×h ' + wh.join(' ') : ''}`);
-    }
-    if (id === 'P6') bits.push(`fullscreen=${t.fullscreenGranted == null ? '-' : t.fullscreenGranted ? 'granted' : 'refused'} mode=${t.displayMode || '-'}`);
-    if (id === 'P7' && t.file) bits.push(`${t.file.mime || '?'} ${t.file.width || '?'}×${t.file.height || '?'} alpha=${t.file.hasAlpha == null ? '?' : t.file.hasAlpha ? 'yes' : 'no'}`);
-    if (t.truncated) bits.push('truncated');
-    return bits.join(' · ') + (t.notes ? ' — ' + clip(oneLine(t.notes), 30) : '');
-  }
-
-  // Pure summary of a run (AC22). The same text feeds the share text, the mailto body and "Copy short". It reads the
-  // export only; settings, recipient, relay URL and visit code can never appear in it. Never longer than 1500 chars.
-  function buildSummary(x) {
-    const p = x || {};
-    const ev = p.evidence || {};
-    const host = p.host || {};
-    const op = p.operator || {};
-    const list = Array.isArray(p.scenarios) ? p.scenarios : [];
-    const by = {};
-    for (const s of list) by[s.id] = s;
-    const status = (id) => (by[id] && by[id].status) || 'idle';
-    const note = (s) => (s && s.notes ? ' — ' + clip(oneLine(s.notes), 60) : '');
-    const cls = host.classification || 'other';
-    const conf = Number.isFinite(host.confidence) ? ` (${Math.round(host.confidence * 100)} %)` : '';
-    const date = String(p.finishedAt || p.exportedAt || p.startedAt || '').slice(0, 10);
-    const pen = (p.pen && p.pen.trials) || {};
-    const of = p.overlayFollow || {};
-    const tr = of.trials || {};
-    const lines = [];
-    lines.push(`Probe ${cls}${conf} ${date} complete=${ev.complete === true}`);
-    lines.push(`run=${computeRunState(list)} · evidence.complete=${ev.complete === true}`);
-    lines.push(`GX model: ${op.gxModel ? clip(oneLine(op.gxModel), 40) : '-'}${op.browsers ? ' · browser: ' + clip(oneLine(op.browsers), 30) : ''}`);
-    lines.push(`A ${status('A')}${note(by.A)}`);
-    lines.push(`P ${status('P')} · P1–P5 ${P_REQUIRED.filter((id) => isPTrialTerminal(id, pen[id])).length}/5${note(by.P)}`);
-    for (const id of P_IDS) lines.push('  ' + penTrialLine(id, pen[id]));
-    const hBits = H_IDS.map((id) => `${id} ${(tr[id] && tr[id].verdict) || '-'}${tr[id] && tr[id].notes ? ' (' + clip(oneLine(tr[id].notes), 40) + ')' : ''}`);
-    const h5g = of.h5g || {};
-    hBits.push(`H5g ${h5g.answer || '-'}${h5g.note ? ' (' + clip(oneLine(h5g.note), 40) + ')' : ''}`);
-    hBits.push(`H6 ${(of.h6 && of.h6.status) || 'idle'}`);
-    lines.push('H ' + hBits.join(' · '));
-    lines.push(`G ${status('G')}${note(by.G)}`);
-    const opt = ev.optional && Array.isArray(ev.optional.done) ? ev.optional.done : [];
-    lines.push(`optional done: ${opt.length ? opt.join(',') : '-'}`);
-    lines.push(`started ${p.startedAt || '-'} · finished ${p.finishedAt || '-'}`);
-    return clip(lines.join('\n'), SUMMARY_MAX);
-  }
-
-  function buildMailto(opts) {
-    const o = opts || {};
-    const to = typeof o.to === 'string' ? o.to : '';
-    if (!EMAIL_RE.test(to)) return { error: 'invalid-address' };
-    const subject = `Probe ${o.classification} ${o.date} complete=${o.complete === true}`;
-    let body = String(o.summary == null ? '' : o.summary);
-    let truncated = false;
-    if (body.length > MAILTO_BODY_MAX) {
-      body = body.slice(0, MAILTO_BODY_MAX - TRUNC_LINE.length - 1) + '\n' + TRUNC_LINE;
-      truncated = true;
-    }
-    return { url: `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`, truncated };
-  }
-
-  // 'shared' | 'cancelled' | 'error: <name>'. Cancel (AbortError) is not an error.
-  async function runShare(nav, payload) {
-    try {
-      await nav.share({ files: [payload.file], text: payload.text, title: payload.title });
-      return 'shared';
-    } catch (e) {
-      if (e && e.name === 'AbortError') return 'cancelled';
-      return 'error: ' + ((e && e.name) || 'Error');
-    }
-  }
-
-  // Channels shown on the Send panel: only those this device supports. Never a disabled button, never a state change.
-  function offeredChannels(opts) {
-    const o = opts || {};
-    const nav = o.nav || {};
-    const settings = o.settings || {};
-    const out = [];
-    let canShareFile = false;
-    try { canShareFile = typeof nav.share === 'function' && typeof nav.canShare === 'function' && nav.canShare({ files: [o.file] }) === true; } catch (_) { canShareFile = false; }
-    if (canShareFile) out.push('share');
-    out.push('mailto');
-    if (settings.relayUrl && settings.visitCode) out.push('relay');
-    return out;
-  }
-
-  function channelsLine(list) {
-    return `canales ofrecidos / channels offered: ${(list || []).join(', ') || '—'}`;
-  }
-
-  // Only the relay may say "sent": share and mailto only hand the result to another app.
-  function outcomeWord(channel, outcome) {
-    const out = String(outcome == null ? '' : outcome);
-    if (BILINGUAL.outcome[out]) return BILINGUAL.outcome[out];
-    const m = /^(error|failed): (.*)$/.exec(out);
-    if (!m) return { es: out, en: out };
-    const base = BILINGUAL.outcome[m[1]];
-    const why = channel === 'relay' && BILINGUAL.relayFailure[m[2]];
-    return why ? { es: `${base.es}: ${why.es}`, en: `${base.en}: ${why.en}` } : { es: `${base.es}: ${m[2]}`, en: `${base.en}: ${m[2]}` };
-  }
-
-  // AC28: P6 gates Export only. A send carries complete=false in its subject and summary instead.
+  // P6 gates Export only: an incomplete run still exports, after a warning.
   function needsIncompleteWarning(action, evidence) {
     return action === 'export' && !(evidence && evidence.complete === true);
-  }
-
-  function maskCode(code) {
-    return code ? '••••••' : '';
-  }
-
-  // Device settings live in their own key: Reset of the run keeps them, Forget removes it.
-  function createSettings(storage) {
-    const blank = () => ({ recipient: '', relayUrl: '', visitCode: '' });
-    const str = (v) => (typeof v === 'string' ? v : '');
-    function load() {
-      try {
-        const raw = storage && storage.getItem(SETTINGS_KEY);
-        if (!raw) return blank();
-        const o = JSON.parse(raw);
-        return { recipient: str(o.recipient), relayUrl: str(o.relayUrl), visitCode: str(o.visitCode) };
-      } catch (_) {
-        return blank();
-      }
-    }
-    function save(partial) {
-      if (!storage) throw new Error('storage unavailable');
-      const next = load();
-      for (const k of ['recipient', 'relayUrl', 'visitCode']) {
-        if (partial && typeof partial[k] === 'string') next[k] = partial[k].trim();
-      }
-      if (next.recipient && !EMAIL_RE.test(next.recipient)) throw new Error('recipient is not a valid address');
-      if (next.relayUrl) parseHttpsUrl(next.relayUrl);
-      if (next.visitCode.length > 256 || /[\u0000-\u0020\u007f]/.test(next.visitCode)) throw new Error('visit code has spaces or is too long');
-      storage.setItem(SETTINGS_KEY, JSON.stringify(next));
-      return next;
-    }
-    function forget() {
-      try { storage.removeItem(SETTINGS_KEY); } catch (_) { /* nothing to forget */ }
-    }
-    return { load, save, forget };
-  }
-
-  function compactPenTrial(id, t) {
-    const by = (t.stats && t.stats.byType) || {};
-    const byType = {};
-    for (const pt of Object.keys(by)) {
-      const s = by[pt];
-      byType[pt] = { events: s.events, width: s.width, height: s.height, maxPressure: s.maxPressure, tilt: s.tilt, strokes: s.strokes, eventsPerStroke: s.eventsPerStroke };
-    }
-    const answers = {};
-    for (const q of P_QUESTIONS[id]) if (t.answers && t.answers[q] != null) answers[q] = clip(t.answers[q], 200);
-    const out = { answers, notes: clip(t.notes || '', 200), na: t.na === true, events: penEvents(t), byType, truncated: t.truncated === true, taps: Array.isArray(t.taps) ? t.taps.length : 0 };
-    if (id === 'P6') { out.fullscreenGranted = t.fullscreenGranted; out.displayMode = t.displayMode; }
-    if (id === 'P7') out.file = t.file || null;
-    return out;
-  }
-
-  // The Worker whitelist (worker/relay-core.mjs) takes scenarios[] entries with an id and a status, so P rides there.
-  function compactScenario(sc, pen) {
-    const out = { id: sc.id, status: sc.status, notes: clip(sc.notes || '', 300) };
-    if (sc.id === 'P') {
-      out.trials = {};
-      for (const id of P_IDS) out.trials[id] = compactPenTrial(id, (pen && pen[id]) || emptyPTrial(id));
-    }
-    return out;
-  }
-
-  // AC23: the relay gets status, notes, answers, stats, fingerprint and overlayFollow without timelines. Full JSON
-  // stays Export/Share. The top-level keys are the Worker's whitelist; the v2 export keys map onto it.
-  function compactRelayPayload(x) {
-    const p = x || {};
-    const host = p.host || {};
-    const op = p.operator || {};
-    const list = Array.isArray(p.scenarios) ? p.scenarios : [];
-    const out = { v: 1, runId: String(p.runId || '') };
-    if (typeof p.startedAt === 'string') out.startedAt = p.startedAt;
-    if (typeof p.finishedAt === 'string') out.finishedAt = p.finishedAt;
-    out.runState = computeRunState(list);
-    out.complete = !!(p.evidence && p.evidence.complete === true);
-    out.hostClassification = host.classification || 'other';
-    out.fingerprint = {
-      classification: host.classification, confidence: host.confidence, userAgent: clip(host.userAgent, 300), maxTouchPoints: host.maxTouchPoints,
-      platform: host.platform, vendor: host.vendor, screenWidth: host.screenWidth, screenHeight: host.screenHeight, dpr: host.dpr,
-      standalone: host.standalone, protocol: host.protocol, isSecureContext: host.isSecureContext,
-      operator: { gxModel: clip(op.gxModel, 80), browsers: clip(op.browsers, 80) }
-    };
-    out.scenarios = list.map((sc) => compactScenario(sc, p.pen && p.pen.trials));
-    const of = p.overlayFollow;
-    if (of && typeof of === 'object') {
-      const trials = {};
-      for (const id of H_IDS) {
-        const t = (of.trials && of.trials[id]) || {};
-        trials[id] = { verdict: t.verdict == null ? null : t.verdict, overlayOn: t.overlayOn === true, notes: clip(t.notes || '', 300), recalled: t.recalled === true, truncated: t.truncated === true, counts: t.counts, taps: Array.isArray(t.taps) ? t.taps.length : 0, view: t.view };
-      }
-      const h5g = of.h5g || {};
-      const h6 = of.h6 || {};
-      out.overlayFollow = {
-        trials,
-        h5g: { answer: h5g.answer || null, note: clip(h5g.note, 200) },
-        h6: { status: h6.status || 'idle', notes: clip(h6.notes, 200), files: Array.isArray(h6.files) ? h6.files.slice(-10) : [] }
-      };
-    }
-    // The Worker whitelist caps delivery[] at 50 (worker/relay-core.mjs); keep the newest, or the 51st send would be a 400.
-    out.delivery = (Array.isArray(p.delivery) ? p.delivery : []).slice(-50).map((d) => ({ channel: d.channel, at: d.at, outcome: d.outcome, runState: d.runState, confirmed: d.confirmed === true ? true : undefined }));
-    out.summary = clip(buildSummary(p), 7900);
-    return out;
-  }
-
-  // notes are sent as typed: count them for the "no student names" warning
-  function notesStats(x) {
-    const p = x || {};
-    const texts = [];
-    for (const s of Array.isArray(p.scenarios) ? p.scenarios : []) if (s.notes) texts.push(s.notes);
-    const pen = (p.pen && p.pen.trials) || {};
-    for (const id of P_IDS) {
-      const t = pen[id];
-      if (!t) continue;
-      if (t.notes) texts.push(t.notes);
-      if (t.answers && t.answers.filePath) texts.push(t.answers.filePath);
-    }
-    const of = p.overlayFollow || {};
-    for (const id of H_IDS) if (of.trials && of.trials[id] && of.trials[id].notes) texts.push(of.trials[id].notes);
-    if (of.h5g && of.h5g.note) texts.push(of.h5g.note);
-    if (of.h6 && of.h6.notes) texts.push(of.h6.notes);
-    return { count: texts.length, chars: texts.reduce((n, t) => n + String(t).length, 0) };
-  }
-
-  function buildRelayRequest(opts) {
-    const o = opts || {};
-    parseHttpsUrl(o.relayUrl);
-    return {
-      url: o.relayUrl,
-      init: {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Visit-Code': o.visitCode },
-        body: JSON.stringify(o.payload),
-        mode: 'cors', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer'
-      },
-      timeoutMs: RELAY_TIMEOUT_MS
-    };
-  }
-
-  // P9 data: host and size, never the code. `preview` is the compact payload itself (read-only view).
-  function describeRelayConfirm(opts) {
-    const o = opts || {};
-    return {
-      host: parseHttpsUrl(o.relayUrl).host,
-      bytes: new TextEncoder().encode(JSON.stringify(o.payload)).length,
-      preview: JSON.stringify(o.payload, null, 2)
-    };
-  }
-
-  // One POST, no retry. 'sent' | 'failed: <fixed reason>'; nothing from the response or the error text is echoed.
-  async function sendRelay(opts) {
-    const o = opts || {};
-    const req = buildRelayRequest(o);
-    const ctrl = new AbortController();
-    const timeoutMs = Number.isFinite(o.timeoutMs) ? o.timeoutMs : req.timeoutMs;
-    let timedOut = false;
-    let cancelled = false;
-    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
-    const onCancel = () => { cancelled = true; ctrl.abort(); };
-    if (o.signal) {
-      if (o.signal.aborted) onCancel();
-      else o.signal.addEventListener('abort', onCancel);
-    }
-    try {
-      const res = await o.fetchImpl(req.url, Object.assign({}, req.init, { signal: ctrl.signal }));
-      if (res && res.ok) return 'sent';
-      const s = res ? res.status : 0;
-      if (s === 401) return 'failed: wrong-code';
-      if (s === 413) return 'failed: too-large';
-      if (s === 400 || s === 415) return 'failed: bad-format';
-      if (s >= 500) return 'failed: relay-5xx';
-      if (s === 403) return 'failed: origin-refused';
-      return 'failed: http-' + s;
-    } catch (e) {
-      if (cancelled) return 'failed: cancelled';
-      if (timedOut || (e && e.name === 'AbortError')) return 'failed: timeout';
-      if (e instanceof TypeError || (e && e.name === 'TypeError')) return 'failed: network';
-      return 'failed: error';
-    } finally {
-      clearTimeout(timer);
-      if (o.signal) o.signal.removeEventListener('abort', onCancel);
-    }
-  }
-
-  // OQ12: the private link's #fragment may survive in Chrome history, so it carries the Worker URL and an expiring token.
-  // All-or-nothing: no partial import. `cleanedUrl` is the page URL without the fragment (for history.replaceState).
-  function importFragment(hash, href) {
-    const h = String(hash || '').replace(/^#/, '');
-    if (!h) return null;
-    const params = new URLSearchParams(h);
-    const relayUrl = params.get('relay');
-    const visitCode = params.get('code');
-    if (!relayUrl || !visitCode) return null;
-    try { parseHttpsUrl(relayUrl); } catch (_) { return null; }
-    if (visitCode.length > 256 || /[\u0000-\u0020\u007f]/.test(visitCode)) return null;
-    return { relayUrl, visitCode, cleanedUrl: String(href || '').replace(/#.*$/, '') };
   }
 
   /* ------------------------------------------------------------------ stored runs: current schema vs an older one (AC8) */
@@ -1072,7 +702,6 @@
     if (!of.h5g || typeof of.h5g !== 'object') of.h5g = fresh.overlayFollow.h5g;
     if (!of.h6 || typeof of.h6 !== 'object') of.h6 = fresh.overlayFollow.h6;
     if (!Array.isArray(of.h6.files)) of.h6.files = [];
-    if (!Array.isArray(state.delivery)) state.delivery = [];
     return state;
   }
 
@@ -1105,8 +734,8 @@
           standalone: false,
           isSecureContext: true
         },
-        // Operator entries on card A: the GX model (the only GX confirmation) and which browser app ran the visit (OQ3).
-        operator: { gxModel: '', browsers: '' },
+        // Operator entries on card A: the board model (the only board confirmation) and which browser app ran the visit (OQ3).
+        operator: { boardModel: '', browsers: '' },
         evidence: {
           complete: false,
           missing: ['all'],
@@ -1120,8 +749,7 @@
         },
         pen: newPen(),
         overlayFollow: newOverlayFollow(),
-        log: [],
-        delivery: []
+        log: []
       };
     }
 
@@ -1144,10 +772,6 @@
       }
       this.updateEvidence();
       this.persist();
-    }
-
-    runState() {
-      return computeRunState(Object.keys(this.state.scenarios).map((id) => ({ id, status: this.state.scenarios[id].status })));
     }
 
     // P: scenario status follows the trials. pass = P1–P5 terminal (all n/a → na); running once any trial has data.
@@ -1226,27 +850,6 @@
       this.persist();
     }
 
-    // G2: one entry per send attempt. A send never touches scenarios or evidence.complete.
-    addDelivery(d) {
-      const channel = d && d.channel;
-      const outcome = d && d.outcome;
-      if (!DELIVERY_CHANNELS.includes(channel)) throw new Error('unknown channel ' + channel);
-      if (typeof outcome !== 'string' || !DELIVERY_OUTCOME_OK[channel](outcome)) throw new Error(`outcome ${outcome} is not valid for ${channel}`);
-      const entry = { channel, at: new Date().toISOString(), outcome, runState: this.runState() };
-      this.state.delivery.push(entry);
-      this.persist();
-      return entry;
-    }
-
-    // The «Llegó» tick is operator-attested; it is never inferred.
-    confirmDelivery(i, on = true) {
-      const entry = this.state.delivery[i];
-      if (!entry) return;
-      if (on) entry.confirmed = true;
-      else delete entry.confirmed;
-      this.persist();
-    }
-
     updateEvidence() {
       this.state.evidence = computeEvidenceComplete(this.state);
     }
@@ -1281,7 +884,7 @@
       }
     }
 
-    // v2 export: host, operator, evidence, scenarios (A, G, P), pen, overlayFollow (H3, H3b, H5g, H6), delivery, log.
+    // v2 export: host, operator, evidence, scenarios (A, G, P), pen, overlayFollow (H3, H3b, H5g, H6), log.
     exportPayload() {
       const now = new Date();
       const started = new Date(this.state.startedAt);
@@ -1308,7 +911,6 @@
         scenarios,
         pen: s.pen,
         overlayFollow: s.overlayFollow,
-        delivery: s.delivery,
         log: s.log
       };
     }
@@ -1319,7 +921,7 @@
     SCHEMA_VERSION,
     STORAGE_KEY,
     classifyHost,
-    isGxModel,
+    isBoardModel,
     computeEvidenceComplete,
     optionalStatus,
     ProbeStore,
@@ -1351,24 +953,7 @@
     surfaceSpec,
     dockPlacement,
     describeSharedFile,
-    // G2
-    computeRunState,
     exportFilename,
-    buildSummary,
-    buildMailto,
-    buildShareFile,
-    runShare,
-    offeredChannels,
-    channelsLine,
-    outcomeWord,
-    needsIncompleteWarning,
-    maskCode,
-    createSettings,
-    compactRelayPayload,
-    notesStats,
-    buildRelayRequest,
-    describeRelayConfirm,
-    sendRelay,
-    importFragment
+    needsIncompleteWarning
   };
 });

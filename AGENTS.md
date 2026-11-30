@@ -15,6 +15,8 @@ This file is read by your IDE on every prompt. Add project-specific guidance bel
 > appends a return entry to the feature's `handoff-log.md`, and returns to you. You read that
 > log and decide who runs next. Their `Recommend:` line is an input, not a jump.
 > Project-specific config: [`.tlk/PROJECT.md`](.tlk/PROJECT.md).
+> Kit commands: `talaka/kit.sh <action>` (`--help` lists them). To sync `.tlk/` between the
+> user's devices: `talaka/kit.sh sync status`, then `… sync enable --mode=personal|project …` (see `sync --help`).
 
 @.tlk/PIPELINE.md
 <!-- talaka:end -->

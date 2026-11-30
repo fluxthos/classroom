@@ -216,16 +216,15 @@ describe('H6 — share target (should-have)', () => {
 
 describe('Script and scenario list (spec v2)', () => {
   const by = (n) => BILINGUAL.steps.find((s) => s.num === n);
-  it('steps are 1, 1b, 2..7: A, test send, P1–P3, P4, P5, optional P6–P8, optional H, export + send', () => {
-    assert.deepEqual(BILINGUAL.steps.map((s) => s.num), [1, '1b', 2, 3, 4, 5, 6, 7]);
+  it('steps are 1..7: A, P1–P3, P4, P5, optional P6–P8, optional H, export', () => {
+    assert.deepEqual(BILINGUAL.steps.map((s) => s.num), [1, 2, 3, 4, 5, 6, 7]);
     assert.deepEqual(by(1).targets, ['A']);
-    assert.match(by(1).en, /GX model/);
-    assert.deepEqual(by('1b').targets, ['G2']);
+    assert.match(by(1).en, /board model/);
     for (const n of [2, 3, 4, 5]) assert.deepEqual(by(n).targets, ['P'], `step ${n}`);
     assert.deepEqual(by(6).targets, ['H']);
     assert.match(by(6).en, /400 px/);
     assert.match(by(6).en, /do not press Reset/i);
-    assert.ok(by(7).targets.includes('G') && by(7).targets.includes('G2'));
+    assert.deepEqual(by(7).targets, ['G']);
   });
   it('every step is bilingual, and no step tells the operator to turn Overlay off to start', () => {
     for (const s of BILINGUAL.steps) {
@@ -233,19 +232,13 @@ describe('Script and scenario list (spec v2)', () => {
       assert.doesNotMatch(s.es + s.en, /(apaga|desactiva|turn off|dismiss|close)[^.]*overlay/i);
     }
   });
-  it('the export + send step names the honest outcome words: handed/entregado for share+mail, sent/enviado for relay only', () => {
-    const s = by(7);
-    assert.match(s.en, /handed/i); assert.match(s.en, /sent/i); assert.match(s.en, /arrived/i);
-    assert.match(s.es, /entregado/i); assert.match(s.es, /enviado/i); assert.match(s.es, /lleg/i);
-  });
-  it('scenario list is A, P, G, G2, H: A and P required; H optional and listed under "If time"', () => {
+  it('scenario list is A, P, G, H: A and P required; H optional and listed under "If time"', () => {
     const ids = BILINGUAL.scenarios.map((s) => s.id);
-    assert.deepEqual(ids.slice().sort(), ['A', 'G', 'G2', 'H', 'P']);
+    assert.deepEqual(ids.slice().sort(), ['A', 'G', 'H', 'P']);
     const m = (id) => BILINGUAL.scenarios.find((s) => s.id === id);
     assert.equal(m('A').required, true);
     assert.equal(m('P').required, true);
     assert.equal(m('H').required, false);
     assert.equal(m('H').optional, true);
-    assert.equal(m('G2').card, false);
   });
 });

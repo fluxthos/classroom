@@ -1183,6 +1183,15 @@
     try { localStorage.setItem('overlayBannerSeen', show ? 'false' : 'true'); } catch (e) { /* storage blocked */ }
   }
 
+  // SMARTInk (ink overlay) per-app switch: written steps only (a TWA or browser page cannot open the system settings).
+  function annotationSection() {
+    const A = BILINGUAL.annotation;
+    return h('div', { class: 'cv-stack', id: 'annotation-settings' },
+      h('strong', { text: `${A.heading.es} / ${A.heading.en}` }),
+      h('p', { class: 'cv-note' }, biLine(A.note.es, A.note.en)),
+      h('ol', { class: 'cv-steps' }, A.steps.map(s => h('li', null, biLine(s.es, s.en)))));
+  }
+
   let probeReport = null;
   function openSettings() {
     const result = h('div', { class: 'cv-result', role: 'status', 'aria-live': 'polite', hidden: true });
@@ -1201,11 +1210,12 @@
       body: h('div', { class: 'cv-stack' },
         h('div', { class: 'cv-row' }, h('strong', { text: 'Idioma / Language' }), h('span', { text: 'ES + EN siempre / always' })),
         h('div', { class: 'cv-row' }, h('strong', { text: 'Puntero / Pointer' }), penBadge),
-        h('p', { class: 'cv-note' }, 'Lápiz = tinta, dedo = mover; provisional hasta importar un JSON completo del GX. / Pen = ink, finger = pan; provisional until a complete GX JSON is imported.'),
+        h('p', { class: 'cv-note' }, 'Lápiz = tinta, dedo = mover; provisional hasta importar un JSON completo del tablero. / Pen = ink, finger = pan; provisional until a complete board JSON is imported.'),
         h('div', { class: 'cv-stack' },
           h('button', { type: 'button', class: 'ds-btn ds-btn--secondary ds-btn--board', on: { click: () => $('probe-file-input').click() } },
             icon('upload'), 'Importar JSON del probe / Import probe JSON'),
           result),
+        annotationSection(),
         h('label', { class: 'ds-switch' }, showSwitch, h('span', { class: 'ds-switch__track' }), bi('Mostrar aviso Overlay', 'Show Overlay notice'))),
       actions: [{ label: 'Cerrar / Close', variant: 'secondary' }]
     });
@@ -1228,7 +1238,7 @@
 
     penTouch = 'provisional';
     wdkUnlocked = false;
-    if (!info.isGx) report(BILINGUAL.probe.notGx, 'error');
+    if (!info.isBoard) report(BILINGUAL.probe.notBoard, 'error');
     else if (!info.complete) report(BILINGUAL.probe.incomplete, 'warning', info.missing);
     else {
       penTouch = info.penTouch;

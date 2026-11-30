@@ -35,18 +35,18 @@
       toolbarOnly: { es: 'pen/touch: solo barra', en: 'pen/touch: toolbar-only' }
     },
     probe: {
-      notGx: { es: 'Este JSON no es del GX', en: 'This JSON is not from the GX' },
+      notBoard: { es: 'Este JSON no es del tablero', en: 'This JSON is not from the board' },
       incomplete: {
         es: 'JSON incompleto: WDK oculto, pen/touch provisional',
         en: 'Incomplete JSON: WDK hidden, pen/touch provisional'
       },
       completeNoSb: {
-        es: 'Evidencia completa del GX. WDK sigue oculto: window.SB no está presente.',
-        en: 'Complete GX evidence. WDK stays hidden: window.SB is not present.'
+        es: 'Evidencia completa del tablero. WDK sigue oculto: window.SB no está presente.',
+        en: 'Complete board evidence. WDK stays hidden: window.SB is not present.'
       },
       unlocked: {
-        es: 'Evidencia completa del GX con window.SB. Control WDK disponible.',
-        en: 'Complete GX evidence with window.SB. WDK control available.'
+        es: 'Evidencia completa del tablero con window.SB. Control WDK disponible.',
+        en: 'Complete board evidence with window.SB. WDK control available.'
       },
       invalid: { es: 'Archivo JSON no válido', en: 'Invalid JSON file' }
     },
@@ -64,6 +64,32 @@
       fullscreen: { es: 'Pantalla completa', en: 'Full screen' },
       back: { es: 'Tablero', en: 'Board' },
       blockedUrl: { es: 'Enlace no permitido: solo http(s)', en: 'Link not allowed: http(s) only' }
+    },
+    // Board ink overlay (SMARTInk) settings: the page can only explain; the button needs an Android shell.
+    annotation: {
+      heading: { es: 'Anotación del tablero (opcional)', en: 'Board annotation (optional)' },
+      note: {
+        es: 'Overlay puede seguir ON para dar clase. Si quieres que la pantalla no abra Overlay sobre esta app, apágalo solo para esta app.',
+        en: 'Overlay can stay on for teaching. If you want the board not to open Overlay over this app, turn it off for this app only.'
+      },
+      steps: [
+        {
+          es: 'En la pantalla abre Ajustes › SMART › Annotation & touch › Annotation.',
+          en: 'On the display open Settings › SMART › Annotation & touch › Annotation.'
+        },
+        {
+          es: 'Deja el interruptor general en ON y busca esta app en la lista.',
+          en: 'Leave the main switch ON and find this app in the list.'
+        },
+        {
+          es: 'Apaga el interruptor de esta app. Si aquí solo aparece el navegador, apaga el del navegador.',
+          en: 'Turn off the switch for this app. If only the browser is listed, turn off the browser\'s switch.'
+        },
+        {
+          es: 'Vuelve a esta pizarra. Con la herramienta Freeze frame (congelar pantalla), Overlay puede aparecer igual.',
+          en: 'Come back to this board. With Freeze frame, Overlay may still appear.'
+        }
+      ]
     }
   };
 
@@ -763,11 +789,11 @@
 
   // --- Probe Evidence Gate (AC12) ---
   class ProbeGate {
-    // Full reading of an imported probe JSON. WDK needs GX host + evidence.complete + sbPresent.
+    // Full reading of an imported probe JSON. WDK needs a board host + evidence.complete + sbPresent.
     static inspect(probePayload) {
       const result = {
         valid: Boolean(probePayload && typeof probePayload === 'object'),
-        isGx: false,
+        isBoard: false,
         complete: false,
         sbPresent: false,
         wdk: false,
@@ -777,7 +803,7 @@
       if (!result.valid) return result;
 
       const host = probePayload.host && probePayload.host.classification;
-      result.isGx = host === 'gx-android';
+      result.isBoard = host === 'android-touch';
       result.complete = Boolean(probePayload.evidence && probePayload.evidence.complete === true);
       result.missing = (probePayload.evidence && Array.isArray(probePayload.evidence.missing))
         ? probePayload.evidence.missing.slice()
@@ -788,10 +814,10 @@
         probePayload.scenarios.B.payload &&
         probePayload.scenarios.B.payload.sbPresent === true
       );
-      result.wdk = result.complete && result.isGx && result.sbPresent;
+      result.wdk = result.complete && result.isBoard && result.sbPresent;
 
-      // The chip leaves "provisional" only for a complete GX payload (laptop JSON is not evidence).
-      if (result.complete && result.isGx) {
+      // The chip leaves "provisional" only for a complete board payload (laptop JSON is not evidence).
+      if (result.complete && result.isBoard) {
         const c = probePayload.scenarios && probePayload.scenarios.C;
         result.penTouch = c && c.status === 'pass' ? 'fromProbe' : 'toolbarOnly';
       }

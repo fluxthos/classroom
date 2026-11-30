@@ -29,18 +29,18 @@ describe('smart-board-probe v2 base suite', () => {
     probeStore = new ProbeStore(mockStorage);
   });
 
-  it('Export: version 0.2.0 with host, operator, evidence, scenarios (A, G, P), pen, overlayFollow, delivery, log', () => {
+  it('Export: version 0.3.0 with host, operator, evidence, scenarios (A, G, P), pen, overlayFollow, log', () => {
     probeStore.log('Initial setup');
     const exported = probeStore.exportPayload();
 
-    assert.equal(exported.version, '0.2.0');
+    assert.equal(exported.version, '0.3.0');
     assert.ok(exported.runId.startsWith('probe_'));
     assert.ok(exported.startedAt);
     assert.ok(exported.exportedAt);
     assert.ok(exported.finishedAt);
     assert.equal(typeof exported.durationSeconds, 'number');
-    for (const key of ['host', 'operator', 'evidence', 'scenarios', 'pen', 'overlayFollow', 'delivery', 'log']) assert.ok(key in exported, key);
-    assert.equal(typeof exported.operator.gxModel, 'string');
+    for (const key of ['host', 'operator', 'evidence', 'scenarios', 'pen', 'overlayFollow', 'log']) assert.ok(key in exported, key);
+    assert.equal(typeof exported.operator.boardModel, 'string');
     assert.equal(exported.log.length, 1);
     assert.equal(exported.log[0].message, 'Initial setup');
     assert.deepEqual(exported.scenarios.map((s) => s.id).sort(), ['A', 'G', 'P']);
@@ -53,22 +53,22 @@ describe('smart-board-probe v2 base suite', () => {
 
   it('Export top-level keys are exactly the v2 set', () => {
     assert.deepEqual(Object.keys(probeStore.exportPayload()).sort(), [
-      'activeSeconds', 'delivery', 'durationSeconds', 'evidence', 'exportedAt', 'finishedAt', 'host', 'log', 'operator',
+      'activeSeconds', 'durationSeconds', 'evidence', 'exportedAt', 'finishedAt', 'host', 'log', 'operator',
       'overlayFollow', 'pen', 'runId', 'scenarios', 'startedAt', 'version'
     ]);
-    assert.deepEqual(Object.keys(probeStore.exportPayload().operator).sort(), ['browsers', 'gxModel']);
+    assert.deepEqual(Object.keys(probeStore.exportPayload().operator).sort(), ['boardModel', 'browsers']);
   });
 
-  it('Fingerprint identifies gx-android, desktop and iQ hints with a confidence', () => {
-    const gxHost = classifyHost({
+  it('Fingerprint identifies android-touch, desktop and iQ hints with a confidence', () => {
+    const boardHost = classifyHost({
       userAgent: 'Mozilla/5.0 (Linux; Android 11; SMART Board GX) AppleWebKit/537.36 Chrome/118.0.0.0 Mobile Safari/537.36',
       maxTouchPoints: 20,
       platform: 'Linux armv8l',
       screenWidth: 1920,
       screenHeight: 1080
     });
-    assert.equal(gxHost.classification, 'gx-android');
-    assert.ok(gxHost.confidence >= 0.8);
+    assert.equal(boardHost.classification, 'android-touch');
+    assert.ok(boardHost.confidence >= 0.8);
 
     const winHost = classifyHost({
       userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36',
@@ -98,7 +98,7 @@ describe('smart-board-probe v2 base suite', () => {
   it('Bilingual dictionary covers the operator script, scenarios and every P trial', () => {
     assert.ok(BILINGUAL.title.es);
     assert.ok(BILINGUAL.title.en);
-    assert.equal(BILINGUAL.steps.length, 8); // 1, 1b, 2..7
+    assert.equal(BILINGUAL.steps.length, 7); // 1..7
     for (const step of BILINGUAL.steps) {
       assert.ok(step.num);
       assert.ok(step.es.length > 5);

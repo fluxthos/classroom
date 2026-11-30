@@ -242,12 +242,12 @@ describe('infinite-canvas Test Suite', () => {
     // 1. Incomplete probe
     const incompletePayload = {
       evidence: { complete: false },
-      host: { classification: 'gx-android' },
+      host: { classification: 'android-touch' },
       scenarios: { B: { payload: { sbPresent: true } } }
     };
     assert.equal(ProbeGate.evaluateWdkUnlock(incompletePayload), false);
 
-    // 2. Laptop run with complete evidence (not GX host)
+    // 2. Laptop run with complete evidence (not a board host)
     const laptopPayload = {
       evidence: { complete: true },
       host: { classification: 'windows-desktop' },
@@ -255,18 +255,18 @@ describe('infinite-canvas Test Suite', () => {
     };
     assert.equal(ProbeGate.evaluateWdkUnlock(laptopPayload), false);
 
-    // 3. GX run without window.SB
-    const gxNoSbPayload = {
+    // 3. Board run without window.SB
+    const boardNoSbPayload = {
       evidence: { complete: true },
-      host: { classification: 'gx-android' },
+      host: { classification: 'android-touch' },
       scenarios: { B: { payload: { sbPresent: false } } }
     };
-    assert.equal(ProbeGate.evaluateWdkUnlock(gxNoSbPayload), false);
+    assert.equal(ProbeGate.evaluateWdkUnlock(boardNoSbPayload), false);
 
-    // 4. Valid GX run with complete evidence AND window.SB present
+    // 4. Valid board run with complete evidence AND window.SB present
     const validUnlockPayload = {
       evidence: { complete: true },
-      host: { classification: 'gx-android' },
+      host: { classification: 'android-touch' },
       scenarios: { B: { payload: { sbPresent: true } } }
     };
     assert.equal(ProbeGate.evaluateWdkUnlock(validUnlockPayload), true);
@@ -384,11 +384,11 @@ describe('canvas object geometry, eraser and page history', () => {
     assert.equal(sg2.objects.size, 1);
   });
 
-  it('probe inspect: laptop and incomplete JSON never unlock, complete GX leaves provisional', () => {
+  it('probe inspect: laptop and incomplete JSON never unlock, complete board leaves provisional', () => {
     const mk = (cls, complete, sb) => ({ host: { classification: cls }, evidence: { complete, missing: complete ? [] : ['trial:D3'] }, scenarios: { B: { payload: { sbPresent: sb } }, C: { status: 'pass' } } });
     assert.equal(ProbeGate.inspect(mk('windows-desktop', true, true)).penTouch, 'provisional');
-    assert.deepEqual(ProbeGate.inspect(mk('gx-android', false, true)).missing, ['trial:D3']);
-    const ok = ProbeGate.inspect(mk('gx-android', true, false));
+    assert.deepEqual(ProbeGate.inspect(mk('android-touch', false, true)).missing, ['trial:D3']);
+    const ok = ProbeGate.inspect(mk('android-touch', true, false));
     assert.equal(ok.wdk, false);
     assert.equal(ok.penTouch, 'fromProbe');
   });

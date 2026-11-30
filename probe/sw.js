@@ -1,9 +1,8 @@
 // probe/sw.js — offline shell for the field instrument. Same-origin GETs are served network-first and cached,
 // so a reload with no network (or a flaky school Wi-Fi) still opens the page.
-// The relay POST (G2 channel 3) is cross-origin and non-GET: this worker never touches it (AC23). The only POST it
-// handles is the H6 share_target, which is same-origin and gets its own branch before the early return.
-// v2: a new cache name drops the v1 shell on activate.
-const CACHE = 'smart-board-probe-v2';
+// The only POST it handles is the H6 share_target, which is same-origin and gets its own branch before the early return.
+// v3: a new cache name drops the v2 shell on activate (operator.boardModel rename, schema 0.3.0).
+const CACHE = 'smart-board-probe-v3';
 
 // describeSharedFile lives in probe-core.js (UMD: self.ProbeCore here). If the import fails the share still reports size.
 try { importScripts('probe-core.js'); } catch (_) { /* metadata falls back to mime and byte size */ }
