@@ -15,7 +15,7 @@
     "navigationDividerColorDark": "#2F5C93",
     "backgroundColor": "#F6F4EF",
     "enableNotifications": false,
-    "enableSiteSettingsShortcut": false,
+    "enableSiteSettingsShortcut": true,
     "splashScreenFadeOutDuration": 300,
     "minSdkVersion": 24,
     "appVersion": "1",
