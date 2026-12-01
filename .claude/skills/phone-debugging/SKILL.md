@@ -19,7 +19,7 @@ Everything goes through one helper: `bash .claude/skills/phone-debugging/phone.s
 | `offline` | stale link | replug; `adb kill-server` |
 | two devices | ambiguous | `export ANDROID_SERIAL=<serial>` |
 
-A locked phone cannot be driven: `wake` only wakes the screen. Ask the user to unlock it.
+A locked phone cannot be driven: `wake` only wakes the screen and reports `isKeyguardShowing`. Ask the user to unlock it, and to turn on Developer options > Stay awake, or the screen locks again in the middle of a run (the screen turns off, `ui`/`tap` stop working). The USB debugging authorisation can also lapse by itself (`unauthorized` again after a while): ask for "Always allow" and "Disable adb authorization timeout" in Developer options. Never try to bypass a PIN or pattern.
 
 ## 2. "The app does not start" - the loop
 
@@ -36,12 +36,15 @@ A launch that returns `Status: ok` proves nothing: the crash happens after `am s
 
 - `phone.sh shot` then read the PNG with the `read` tool. Take one after every action that should change the screen.
 - `phone.sh ui` dumps the visible tree as XML. Prefer its `bounds="[x1,y1][x2,y2]"` for the tap point over guessing from the screenshot.
-- `tap x y`, `swipe x1 y1 x2 y2 [ms]`, `text <s>` (no spaces: use `%s`), `key KEYCODE_BACK|HOME|ENTER`, `open <url>`.
+- `tap x y`, `tapt <regex>` (tap the visible control whose text matches), `swipe x1 y1 x2 y2 [ms]`, `text <s>` (no spaces: use `%s`), `key KEYCODE_BACK|HOME|ENTER`, `open <url>`.
+- **Look inside a web page, read-only:** `phone.sh cdp list`, then `phone.sh cdp <i> '<js>'`, e.g. `'document.referrer'` or the text of a result row. It works for Chrome, Edge, Brave and Samsung Internet (the DevTools socket is open while USB debugging is on) and for TWAs, which run in the default browser. Use it to find out why a tap or swipe does nothing, e.g. which element scrolls (`overflow-y: auto` with a small `clientHeight`). Never use it to put the page into a state it did not reach itself.
+- A page that does not scroll on a swipe often scrolls inside an inner container (the probe's `<main>`) that a sticky header and banner have squeezed on a narrow screen. Dismiss the banner, or ask the user to unfold the phone.
+- Files a page downloads land in `/sdcard/Download` after the browser's own dialog (tap its Download button). `adb pull` the file into the feature's `evidence/` folder, then `adb shell rm` it from the phone.
 
 ## 4. TWA specifics (probe-twa)
 
 - A Trusted Web Activity runs fullscreen only when Digital Asset Links verify: `phone.sh links <pkg>` shows the domain state (`verified` vs `none`/`legacy_failure`). If not verified, the app opens as a Custom Tab with a URL bar. Check in order: the published `https://<host>/.well-known/assetlinks.json` returns 200 with this package id; the SHA-256 in it equals the APK's signer (`apkinfo`); `pm verify-app-links --re-verify <pkg>`.
-- TWA needs a browser that supports it (Chrome, Brave, Samsung Internet... `status` lists them) and a current WebView.
+- A TWA runs in the phone's **default browser** if it supports TWAs, else Chrome (`status` prints it). It was Edge (`com.microsoft.emmx`) on the test phone, so the host is never assumed to be Chrome: record it with every result. A TWA also needs a current WebView.
 - Known crash, bubblewrap 1.28 / androidbrowserhelper 2.8.0: `IllegalArgumentException: Component class R.u does not exist` at launch. Cause: `enableSiteSettingsShortcut: false` leaves `ManageDataLauncherActivity` out of the manifest but the library enables it anyway. Fix: keep it `true` in `tools/probe-twa/twa.config.json`.
 - Rebuild: `set -a; . ./.env; set +a; bash tools/probe-twa/build.sh`. Passwords live only in `.env` (git-ignored, never print it). The build wipes `build/` and takes a few minutes.
 

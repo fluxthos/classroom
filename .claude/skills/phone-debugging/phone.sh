@@ -56,7 +56,9 @@ cmd_status() {
   echo "android: $(sh getprop ro.build.version.release) (sdk $(sh getprop ro.build.version.sdk))"
   echo "screen:  $(sh dumpsys power | grep -m1 -oE 'mWakefulness=[A-Za-z]+')  $(sh wm size | tail -1)"
   echo "focus:   $(sh dumpsys activity activities | grep -m1 -E 'topResumedActivity' | sed 's/^ *//')"
-  echo "browsers/webview: $(sh pm list packages | grep -E 'android.chrome|webview|browser' | sed 's/package://' | tr '\n' ' ')"
+  echo "browsers/webview: $(sh pm list packages | grep -E 'android.chrome|webview|browser|emmx|brave|opera|firefox' | sed 's/package://' | tr '\n' ' ')"
+  echo "default browser (hosts a TWA unless Chrome is forced): $(sh cmd package resolve-activity --brief -a android.intent.action.VIEW -d https://example.com | tail -1 | cut -d/ -f1)"
+  echo "locked:  $(sh dumpsys window | grep -m1 -oE 'isKeyguardShowing=[a-z]+')"
 }
 
 cmd_install() {  # <apk>
@@ -123,7 +125,7 @@ cmd_ui() {  # dump the visible UI tree (uiautomator) as XML on stdout
   sh rm /sdcard/phone-ui.xml
 }
 
-cmd_wake()  { need_device; sh input keyevent KEYCODE_WAKEUP; sh wm dismiss-keyguard; }
+cmd_wake()  { need_device; sh input keyevent KEYCODE_WAKEUP; sh wm dismiss-keyguard; echo "$(sh dumpsys window | grep -m1 -oE 'isKeyguardShowing=[a-z]+')  (true = the user must unlock: a PIN/pattern cannot and must not be bypassed)"; }
 cmd_tap()   { [ $# -eq 2 ] || die 2 "usage: tap <x> <y>";            need_device; sh input tap "$1" "$2"; }
 cmd_swipe() { [ $# -ge 4 ] || die 2 "usage: swipe <x1> <y1> <x2> <y2> [ms]"; need_device; sh input swipe "$@"; }
 cmd_text()  { [ -n "${1:-}" ] || die 2 "usage: text <string>  (no spaces: use %s)"; need_device; sh input text "$1"; }
@@ -136,6 +138,32 @@ cmd_links() {  # <package>
   need_device
   sh pm get-app-links "$1"
   echo "(re-run verification: $ADB shell pm verify-app-links --re-verify $1)"
+}
+
+# Read-only look inside the page the phone's browser shows (Chrome, Edge, Brave and Samsung Internet all expose the same
+# DevTools socket while USB debugging is on). A TWA runs in the default browser: `cdp list` shows its pages.
+cmd_cdp() {  # list | <pageIndex> '<js expression>'
+  need_device
+  command -v node >/dev/null 2>&1 || die 3 "node not found"
+  "$ADB" forward tcp:"${PHONE_CDP_PORT:-9222}" localabstract:chrome_devtools_remote >/dev/null || die 1 "cannot forward the DevTools socket (is a browser running?)"
+  node "$(dirname "${BASH_SOURCE[0]}")/cdp.js" "$@"; local rc=$?
+  "$ADB" forward --remove tcp:"${PHONE_CDP_PORT:-9222}" >/dev/null 2>&1 || true
+  return $rc
+}
+
+# Tap a visible control by its text (from the uiautomator tree); more robust than hard-coded coordinates.
+cmd_tapt() {  # <regex on the control's text>
+  [ -n "${1:-}" ] || die 2 "usage: tapt <regex>"
+  need_device
+  local xy
+  xy="$(cmd_ui | node -e '
+    const x = require("fs").readFileSync(0, "utf8"), re = new RegExp(process.argv[1]);
+    for (const m of x.matchAll(/<node [^>]*>/g)) {
+      const t = (m[0].match(/text="([^"]*)"/) || [])[1] || "", b = (m[0].match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/) || []).map(Number);
+      if (re.test(t) && b[3] > b[1] && b[4] > b[2]) { console.log(Math.round((b[1] + b[3]) / 2) + " " + Math.round((b[2] + b[4]) / 2)); break; }
+    }' "$1")"
+  [ -n "$xy" ] || die 1 "no visible control matches /$1/ (scroll it into view, or check: phone.sh ui)"
+  sh input tap $xy; echo "tapped $xy"
 }
 
 cmd_apkinfo() {  # <apk>   package, sdk levels, launcher activity, signing certificate
@@ -168,13 +196,15 @@ Commands:
   ui                        visible UI tree as XML (find tap coordinates and text)
   wake | tap x y | swipe x1 y1 x2 y2 [ms] | text <s> | key <KEYCODE_*> | open <url>
   links <pkg>               TWA / app-link verification state
+  cdp list | cdp <i> '<js>' evaluate JS read-only in a browser page (referrer, scroll containers, on-screen text)
+  tapt <regex>              tap the visible control whose text matches
   apkinfo <apk>             package id, sdk levels, signer fingerprint (host-side, no phone needed)
 EOF
 }
 
 c="${1:-help}"; [ $# -gt 0 ] && shift
 case "$c" in
-  status|install|uninstall|clear|stop|launch|crash|logs|grep|shot|ui|wake|tap|swipe|text|key|open|links|apkinfo|help) "cmd_$c" "$@" ;;
+  status|install|uninstall|clear|stop|launch|crash|logs|grep|shot|ui|wake|tap|tapt|swipe|text|key|open|links|cdp|apkinfo|help) "cmd_$c" "$@" ;;
   -h|--help) cmd_help ;;
   *) echo "phone.sh: unknown command '$c'" >&2; cmd_help >&2; exit 2 ;;
 esac
