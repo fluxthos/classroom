@@ -17,7 +17,7 @@
     "enableNotifications": false,
     "enableSiteSettingsShortcut": false,
     "splashScreenFadeOutDuration": 300,
-    "minSdkVersion": 21,
+    "minSdkVersion": 24,
     "appVersion": "1",
     "appVersionCode": 1,
     "shortcuts": [],

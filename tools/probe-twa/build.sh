@@ -78,21 +78,47 @@ cmd_init_keystore() {
   echo "next: bash build.sh"
 }
 
+# On Windows the Gradle daemon outlives the build and keeps files under build/ open, so the next `bubblewrap update` fails with
+# "EBUSY: resource busy or locked, unlink ...classes.dex". Stop it after every variant. Only daemons that run from a JDK under
+# ~/.bubblewrap are stopped, never one belonging to Android Studio or another project. (If Gradle's JVM dies with "insufficient
+# memory ... G1 virtual space", the machine is out of commit memory, not the build: see the build guide.)
+stop_gradle_daemons() {
+  have powershell || return 0
+  powershell -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process -Filter \"Name='java.exe'\" | Where-Object { \$_.ExecutablePath -like '*\\.bubblewrap\\*' -and \$_.CommandLine -like '*GradleDaemon*' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force }" >/dev/null 2>&1 || true
+  sleep 2
+}
+
 cmd_build() {
   need_node
   have bubblewrap || die 3 "bubblewrap not found: $INSTALL_HINT"
+  # bubblewrap runs `jarsigner` by bare name. It copies process.env into a plain object and writes "<jdk>\bin;" + env.Path into a
+  # key named `Path`. Git Bash exports `PATH`, so the copy holds both keys, `Path` reads "<jdk>\bin;undefined", and the child
+  # process uses it: the AAB signing step fails with "'jarsigner' is not recognized". win-path-case.js renames the variable to
+  # `Path` before bubblewrap starts. The JDK is on PATH too, so bubblewrap's own edit finds the same tools.
+  local java jdkbin
+  java="$(node toolchain.js java)" || exit 3
+  jdkbin="$(node -e 'process.stdout.write(require("path").dirname(process.argv[1]))' "$java")" || exit 3
+  file_exists "$jdkbin/jarsigner.exe" || file_exists "$jdkbin/jarsigner" || die 3 "jarsigner not found next to java ($java): the JDK is incomplete"
+  have cygpath && jdkbin="$(cygpath -u "$jdkbin")"
+  export PATH="$jdkbin:$PATH"
+  if have cygpath; then export NODE_OPTIONS="${NODE_OPTIONS:-} --require $(cygpath -w "$HERE/win-path-case.js")"; fi
+  stop_gradle_daemons
   local keystore; keystore="$(node write-manifests.js --print keystore)" || exit 2
   file_exists "$keystore" || die 2 "keystore not found: $keystore (create it with: bash build.sh --init-keystore)"
   node -e 'fetch(process.argv[1], { method: "HEAD" }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' "$ICON_URL" \
     || die 3 "icon not reachable: $ICON_URL (bubblewrap downloads it; push probe/icon-512.png to master and wait for Pages)"
 
+  # Generated tree, rebuilt from twa.config.json on every run: start clean so a half-deleted project from a failed run cannot linger.
+  rm -rf build || die 1 "cannot clear build/: a file is locked. End java.exe in Task Manager, then rerun"
   node write-manifests.js || die 1 "could not write the manifests"
   mkdir -p out || die 1 "cannot create out/"
   local id
   for id in $(node write-manifests.js --print variants); do
     echo "== $id"
-    (cd "build/$id" && bubblewrap update --skipVersionUpgrade && bubblewrap build --skipPwaValidation) \
-      || die 1 "bubblewrap failed for $id (output above)"
+    (cd "build/$id" && bubblewrap update --skipVersionUpgrade && bubblewrap build --skipPwaValidation)
+    rc=$?
+    stop_gradle_daemons
+    [ "$rc" -eq 0 ] || die 1 "bubblewrap failed for $id (output above)"
     [ -f "build/$id/app-release-signed.apk" ] || die 1 "bubblewrap reported success but build/$id/app-release-signed.apk is missing"
     cp "build/$id/app-release-signed.apk" "out/$id.apk" || die 1 "cannot copy the APK to out/$id.apk"
     echo "-> out/$id.apk"
