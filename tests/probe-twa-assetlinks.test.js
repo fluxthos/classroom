@@ -17,7 +17,7 @@ const lib = () => require(LIB);
 const FP_A = 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99';
 const FP_A_HEX_LOWER = FP_A.replace(/:/g, '').toLowerCase();
 const FP_B = '01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF';
-const PKG_CONTROL = 'io.github.fluxthos.probe';
+const PKG_CONTROL = 'app.fluxthos.probe';
 const PKG_LUMIO = 'com.smarttech.lumio';
 const HANDLE_ALL = 'delegate_permission/common.handle_all_urls';
 

@@ -1,4 +1,4 @@
-// tests/probe-twa-config.test.js — probe-apk-twa AC1 (one config, two variants), AC3 (keys stay out of git), AC8 (labelled diagnostic).
+// tests/probe-twa-config.test.js — probe-apk-twa AC1 (one config, the probe variants plus the canvas), AC3 (keys stay out of git), AC8 (labelled diagnostic).
 // Spec: .tlk/features/2026-11-30-probe-apk-twa/spec.md, plan: tech-plan.md (DR-1, DR-2, DR-5).
 // Red-first: tools/probe-twa/twa-config.js and twa.config.json are not written yet; the .gitignore entries are not added yet.
 // The APK build itself (AC1 output) is manual, see the plan; this file pins only the config that drives it.
@@ -14,28 +14,29 @@ const mod = () => require(path.join(DIR, 'twa-config.js'));
 const config = () => JSON.parse(fs.readFileSync(path.join(DIR, 'twa.config.json'), 'utf8'));
 const ENV = { env: {}, homedir: path.join(path.parse(ROOT).root, 'home', 'someone') };
 const manifests = () => config().variants.map((v) => mod().buildTwaManifest(config(), v.id, ENV));
+const probeManifests = () => config().variants.filter((v) => v.id !== 'canvas').map((v) => mod().buildTwaManifest(config(), v.id, ENV));
 
-describe('probe-apk-twa AC1: one config, two variants', () => {
-  it('twa.config.json has exactly the variants control, lumio-id and lumio-debug (AC9)', () => {
-    assert.deepEqual(config().variants.map((v) => v.id), ['control', 'lumio-id', 'lumio-debug']);
+describe('probe-apk-twa AC1: one config, the probe variants plus the canvas', () => {
+  it('twa.config.json has exactly the variants control, lumio-id, lumio-debug (AC9) and canvas', () => {
+    assert.deepEqual(config().variants.map((v) => v.id), ['control', 'lumio-id', 'lumio-debug', 'canvas']);
   });
 
   it('lumio-debug is com.smarttech.lumio.debug, with a launcher label of its own', () => {
     const dbg = manifests().find((m) => m.packageId === 'com.smarttech.lumio.debug');
     assert.ok(dbg);
     assert.equal(dbg.launcherName, 'Probe (diagnostic dbg)');
-    assert.equal(new Set(manifests().map((m) => m.launcherName)).size, 3);
+    assert.equal(new Set(manifests().map((m) => m.launcherName)).size, 4);
   });
 
-  it('package ids differ; lumio-id is exactly com.smarttech.lumio; control is under io.github.fluxthos', () => {
+  it('package ids differ; lumio-id is exactly com.smarttech.lumio; control is under app.fluxthos', () => {
     const [control, lumio] = manifests();
     assert.notEqual(control.packageId, lumio.packageId);
     assert.equal(lumio.packageId, 'com.smarttech.lumio');
-    assert.match(control.packageId, /^io\.github\.fluxthos\.[a-z][a-z0-9_.]*$/);
+    assert.match(control.packageId, /^app\.fluxthos\.[a-z][a-z0-9_.]*$/);
   });
 
-  it('both wrap the probe origin and path, and share every field except identity and label', () => {
-    const all = manifests();
+  it('the probe variants wrap the probe origin and path, and share every field except identity and label', () => {
+    const all = probeManifests();
     const [control] = all;
     for (const m of all) {
       assert.equal(m.host, 'fluxthos.github.io');
@@ -45,7 +46,17 @@ describe('probe-apk-twa AC1: one config, two variants', () => {
     for (const m of all) assert.deepEqual(strip(m), strip(control));
   });
 
-  it('both are signed with one keystore and one alias', () => {
+  it('the canvas is its own app under app.fluxthos, wraps the canvas path and has its own published icon', () => {
+    const canvas = manifests().find((m) => m.packageId === 'app.fluxthos.canvas');
+    assert.ok(canvas);
+    assert.equal(canvas.host, 'fluxthos.github.io');
+    assert.equal(canvas.startUrl, '/classroom/canvas/');
+    assert.equal(canvas.fullScopeUrl, 'https://fluxthos.github.io/classroom/canvas/');
+    assert.equal(canvas.iconUrl, 'https://fluxthos.github.io/classroom/canvas/icon-512.png');
+    assert.ok(fs.existsSync(path.join(ROOT, 'canvas', 'icon-512.png')), 'canvas/icon-512.png is what iconUrl publishes');
+  });
+
+  it('every variant is signed with one keystore and one alias', () => {
     const all = manifests();
     assert.ok(all[0].signingKey.path);
     assert.ok(all[0].signingKey.alias);
@@ -120,13 +131,13 @@ describe('probe-apk-twa AC8: diagnostic labelling', () => {
   });
 
   it('no label, name or icon mentions SMART or Lumio; the icon is ours (same origin as the probe)', () => {
-    for (const m of manifests()) {
+    for (const m of probeManifests()) {
       for (const field of [m.name, m.launcherName, m.iconUrl]) assert.doesNotMatch(String(field), /smart|lumio/i, String(field));
       assert.ok(m.iconUrl.startsWith('https://fluxthos.github.io/classroom/probe/'), m.iconUrl);
     }
   });
 
-  it('the two launcher labels differ, so the operator can tell the apps apart on the board', () => {
+  it('the launcher labels differ, so the operator can tell the apps apart on the board', () => {
     const [control, lumio] = manifests();
     assert.notEqual(control.launcherName, lumio.launcherName);
   });

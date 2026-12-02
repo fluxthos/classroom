@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build.sh - build the diagnostic probe TWA APKs (control, lumio-id, lumio-debug) with bubblewrap into tools/probe-twa/out/.
+# build.sh - build the TWA APKs with bubblewrap into tools/probe-twa/out/: the diagnostic probe (control, lumio-id, lumio-debug) and the canvas.
 #
 # Usage: bash tools/probe-twa/build.sh [--doctor | --init-keystore | --help | <variant-id> ...]
 #   (no option)      write build/<variant>/twa-manifest.json from twa.config.json, then per variant
@@ -10,22 +10,22 @@
 #
 # Prerequisites (nothing here installs them): Node 18+, bubblewrap (npm i -g @bubblewrap/cli). On first run bubblewrap offers
 # to download JDK 17 and the Android command-line tools into ~/.bubblewrap (about 1 GB); or set JAVA_HOME and ANDROID_HOME.
-# The icon https://fluxthos.github.io/classroom/probe/icon-512.png must already be published (bubblewrap downloads it),
-# so push probe/icon-512.png to master and wait for Pages first.
+# Each variant's icon (probe/icon-512.png, canvas/icon-512.png; iconUrl in twa.config.json) must already be published
+# (bubblewrap downloads it), so push the icon to master and wait for Pages first.
 #
 # Environment:
 #   PROBE_TWA_KEYSTORE            keystore path; default <home>/.classroom-probe-keys/probe-twa.jks (outside the repo)
 #   BUBBLEWRAP_KEYSTORE_PASSWORD  keystore password  } read from the shell, never from a file; bubblewrap
 #   BUBBLEWRAP_KEY_PASSWORD       key password       } and keytool ask when they are unset
 #
-# Diagnostic builds for test boards only: never publish or distribute them (the lumio-id APK carries a third party's package id).
+# The probe APKs are diagnostic builds for test boards only: never publish or distribute them (the lumio-id APK carries a third
+# party's package id). The canvas APK (app.fluxthos.canvas) is the real app.
 # Exit: 0 ok | 1 a build step failed | 2 usage or missing keystore | 3 a prerequisite is missing
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$HERE/$(basename "${BASH_SOURCE[0]}")"
 cd "$HERE" || exit 2
 
-ICON_URL="https://fluxthos.github.io/classroom/probe/icon-512.png"
 INSTALL_HINT="install bubblewrap with: npm i -g @bubblewrap/cli
   It needs a JDK 17 and the Android SDK command-line tools; bubblewrap offers to download both into ~/.bubblewrap on first run.
   Or install them yourself and set JAVA_HOME and ANDROID_HOME."
@@ -34,6 +34,8 @@ die() { code="$1"; shift; echo "build.sh: $*" >&2; exit "$code"; }
 usage() { sed -n '2,/^set -u/p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//'; }
 have() { command -v "$1" >/dev/null 2>&1; }
 file_exists() { node -e 'process.exit(require("fs").existsSync(process.argv[1]) ? 0 : 1)' "$1"; }
+
+icon_reachable() { node -e 'fetch(process.argv[1], { method: "HEAD" }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' "$1"; }
 
 need_node() {
   have node || die 3 "node not found (Node 18 or newer is required)"
@@ -52,11 +54,11 @@ cmd_doctor() {
   if file_exists "$keystore"; then echo "keystore   $keystore"; else echo "keystore   absent: $keystore  (bash build.sh --init-keystore)"; missing=1; fi
   [ -n "${BUBBLEWRAP_KEYSTORE_PASSWORD:-}" ] && echo "BUBBLEWRAP_KEYSTORE_PASSWORD set" || echo "BUBBLEWRAP_KEYSTORE_PASSWORD not set (bubblewrap will ask)"
   [ -n "${BUBBLEWRAP_KEY_PASSWORD:-}" ] && echo "BUBBLEWRAP_KEY_PASSWORD set" || echo "BUBBLEWRAP_KEY_PASSWORD not set (bubblewrap will ask)"
-  if node -e 'fetch(process.argv[1], { method: "HEAD" }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' "$ICON_URL"; then
-    echo "icon       published: $ICON_URL"
-  else
-    echo "icon       NOT reachable: $ICON_URL (push probe/icon-512.png and wait for Pages)"; missing=1
-  fi
+  local id url
+  for id in $(node write-manifests.js --print variants); do
+    url="$(node write-manifests.js --print icon --variant "$id")"
+    if icon_reachable "$url"; then echo "icon       $id published: $url"; else echo "icon       $id NOT reachable: $url (push the icon and wait for Pages)"; missing=1; fi
+  done
   [ "$tools_missing" -ne 0 ] && { echo; echo "Toolchain missing: $INSTALL_HINT"; }
   [ "$tools_missing" -ne 0 ] || [ "$missing" -ne 0 ] && return 3
   echo "ok"
@@ -112,8 +114,11 @@ cmd_build() {
   stop_gradle_daemons
   local keystore; keystore="$(node write-manifests.js --print keystore)" || exit 2
   file_exists "$keystore" || die 2 "keystore not found: $keystore (create it with: bash build.sh --init-keystore)"
-  node -e 'fetch(process.argv[1], { method: "HEAD" }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' "$ICON_URL" \
-    || die 3 "icon not reachable: $ICON_URL (bubblewrap downloads it; push probe/icon-512.png to master and wait for Pages)"
+  local url
+  for id in $wanted; do
+    url="$(node write-manifests.js --print icon --variant "$id")" || exit 2
+    icon_reachable "$url" || die 3 "icon not reachable: $url (bubblewrap downloads it; push the icon to master and wait for Pages)"
+  done
 
   # Generated tree, rebuilt from twa.config.json on every run: start clean so a half-deleted project from a failed run cannot linger.
   for id in $wanted; do
@@ -138,9 +143,9 @@ APKs are in tools/probe-twa/out/. Next (build guide):
   node tools/probe-twa/make-assetlinks.js                     write out/assetlinks.json
   commit that file as .well-known/assetlinks.json in fluxthos/fluxthos.github.io, wait out the Pages cache (10 min)
   node tools/probe-twa/check-assetlinks.js --url https://fluxthos.github.io/.well-known/assetlinks.json \
-       --apk io.github.fluxthos.probe=tools/probe-twa/out/control.apk --apk com.smarttech.lumio=tools/probe-twa/out/lumio-id.apk \
-       --apk com.smarttech.lumio.debug=tools/probe-twa/out/lumio-debug.apk
-Test boards only: never publish or distribute these APKs.
+       --apk app.fluxthos.probe=tools/probe-twa/out/control.apk --apk com.smarttech.lumio=tools/probe-twa/out/lumio-id.apk \
+       --apk com.smarttech.lumio.debug=tools/probe-twa/out/lumio-debug.apk --apk app.fluxthos.canvas=tools/probe-twa/out/canvas.apk
+Test boards only: never publish or distribute the probe APKs (control, lumio-id, lumio-debug).
 EOF
 }
 

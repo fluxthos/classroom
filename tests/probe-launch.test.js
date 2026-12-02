@@ -22,8 +22,8 @@ describe('probe-apk-twa AC4: referrer package id', () => {
   it('parses android-app://<package> to the package id', () => {
     assert.deepEqual(Core.parseAndroidAppReferrer('android-app://com.smarttech.lumio'),
       { isAndroidApp: true, package: 'com.smarttech.lumio', malformed: false });
-    assert.deepEqual(Core.parseAndroidAppReferrer('android-app://io.github.fluxthos.probe'),
-      { isAndroidApp: true, package: 'io.github.fluxthos.probe', malformed: false });
+    assert.deepEqual(Core.parseAndroidAppReferrer('android-app://app.fluxthos.probe'),
+      { isAndroidApp: true, package: 'app.fluxthos.probe', malformed: false });
   });
 
   it('ignores a trailing slash, a scheme/host path (Google app style), a query and a fragment', () => {
@@ -75,15 +75,15 @@ describe('probe-apk-twa AC4: launch classification', () => {
   });
 
   it('verified TWA: android-app referrer and standalone or fullscreen display mode', () => {
-    assert.deepEqual(classify('android-app://io.github.fluxthos.probe', DM_STANDALONE),
-      { kind: 'twa', package: 'io.github.fluxthos.probe', referrerMalformed: false });
+    assert.deepEqual(classify('android-app://app.fluxthos.probe', DM_STANDALONE),
+      { kind: 'twa', package: 'app.fluxthos.probe', referrerMalformed: false });
     assert.deepEqual(classify('android-app://com.smarttech.lumio', DM_FULLSCREEN),
       { kind: 'twa', package: 'com.smarttech.lumio', referrerMalformed: false });
   });
 
   it('Custom Tab (or an unverified TWA that fell back): android-app referrer but display-mode browser', () => {
-    assert.deepEqual(classify('android-app://io.github.fluxthos.probe', DM_BROWSER),
-      { kind: 'custom-tab', package: 'io.github.fluxthos.probe', referrerMalformed: false });
+    assert.deepEqual(classify('android-app://app.fluxthos.probe', DM_BROWSER),
+      { kind: 'custom-tab', package: 'app.fluxthos.probe', referrerMalformed: false });
   });
 
   it('installed PWA: standalone display mode without an android-app referrer', () => {

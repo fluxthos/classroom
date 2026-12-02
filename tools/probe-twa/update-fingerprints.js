@@ -16,7 +16,7 @@ const FILE = path.join(__dirname, 'fingerprints.json');
 const HELP = `Usage: node update-fingerprints.js [--apk <package>=<apk> ...] [--out <json>]
 
 Writes { "<package>": "<SHA-256>" } for every variant in twa.config.json (default file: fingerprints.json next to this script).
-Both variants are signed with one key, so both packages get the same value.
+Every variant is signed with one key, so every package gets the same value.
 
 Source of the fingerprint:
   default                the keystore (PROBE_TWA_KEYSTORE, else <home>/.classroom-probe-keys/probe-twa.jks), alias from the config.

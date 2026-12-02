@@ -12,7 +12,7 @@ const AL = require('./assetlinks.js');
 const HELP = `Usage: node make-assetlinks.js [--fingerprints <json>] [--out <path>]
 
 Builds the Digital Asset Links file: one delegate_permission/common.handle_all_urls statement per variant package in
-twa.config.json (control, lumio-id), each with its SHA-256 from fingerprints.json.
+twa.config.json (control, lumio-id, lumio-debug, canvas), each with its SHA-256 from fingerprints.json.
   --fingerprints <json>  default: fingerprints.json next to this script (run update-fingerprints.js first)
   --out <path>           default: out/assetlinks.json next to this script (gitignored)
 

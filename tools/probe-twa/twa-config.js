@@ -2,8 +2,9 @@
 // tools/probe-twa/twa-config.js — turns twa.config.json into one bubblewrap twa-manifest.json per variant.
 // Pure: the environment and home directory are arguments. Tests: tests/probe-twa-config.test.js.
 //
-// Everything except packageId, name and launcherName comes from config.manifest and is identical for every variant,
-// so a difference in how the board treats two APKs is attributable to the package id.
+// Everything except packageId, name and launcherName comes from config.manifest. The probe variants share all of it, so a
+// difference in how the board treats two probe APKs is attributable to the package id. A variant that wraps another page
+// (the canvas) lists the fields it changes (start URL, scope, icon, colours) in its own "manifest" object.
 
 const os = require('node:os');
 const path = require('node:path');
@@ -29,7 +30,7 @@ function findVariant(config, variantId) {
 // -> the twa-manifest.json object bubblewrap reads (fields as in @bubblewrap/core TwaManifestJson).
 function buildTwaManifest(config, variantId, { env, homedir } = {}) {
   const variant = findVariant(config, variantId);
-  return Object.assign({}, config.manifest, {
+  return Object.assign({}, config.manifest, variant.manifest, {
     packageId: variant.packageId,
     name: variant.name,
     launcherName: variant.launcherName,
