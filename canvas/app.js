@@ -427,11 +427,13 @@
       el.append(h('div', { class: `ds-sticky${obj.color && obj.color !== 'yellow' ? ' ds-sticky--' + obj.color : ''}` }, ta));
       el.setAttribute('aria-label', 'Nota / Note');
     } else if (obj.type === 'text') {
+      const measure = h('div', { class: 'cv-text__measure', 'aria-hidden': 'true' });
       const ta = h('textarea', {
-        class: 'cv-text', rows: 1, placeholder: 'Escribe… / Type…', value: obj.text || '', 'aria-label': 'Texto / Text',
-        on: { input: () => { obj.text = ta.value; setDirty(true); }, blur: () => stopEditing(obj.id) }
+        class: 'cv-text__input', rows: 1, wrap: 'off', placeholder: 'Escribe… / Type…', value: obj.text || '', 'aria-label': 'Texto / Text',
+        on: { input: () => { obj.text = ta.value; measure.textContent = ta.value + '\u200b'; setDirty(true); }, blur: () => stopEditing(obj.id) }
       });
-      el.append(ta);
+      measure.textContent = ta.value + '\u200b';
+      el.append(h('div', { class: 'cv-text' }, measure, ta));
       el.setAttribute('aria-label', 'Texto / Text');
     } else if (obj.type === 'pdf') {
       el.setAttribute('aria-label', obj.title);
@@ -739,7 +741,7 @@
     try {
       const { src, w, h: ih } = await loadImageFile(file);
       const shown = Math.min(w, IMAGE_CARD_PX);
-      const obj = addObject({ type: 'image', title: file.name, src, w, h: ih }, at, { x: shown / 2, y: (shown * ih / w) / 2 });
+      const obj = addObject({ type: 'image', title: file.name || 'Imagen pegada / Pasted image', src, w, h: ih }, at, { x: shown / 2, y: (shown * ih / w) / 2 });
       focusNew(obj, false);
     } catch (err) {
       toast('No se pudo leer la imagen', 'Could not read the image', 'error', 'triangle-alert');
@@ -1029,6 +1031,31 @@
       const uri = (e.dataTransfer.getData('text/uri-list') || '').split('\n').find(l => l && !l.startsWith('#'));
       if (uri) addLinkDialog(uri.trim());
     });
+  }
+
+  // Paste into the board only; text fields and the full-screen viewers keep native paste.
+  function onPaste(e) {
+    if (e.defaultPrevented || !dialogHost.hidden || !pdfEl.hidden || !webEl.hidden ||
+        (e.target instanceof Element && (e.target.closest('input, textarea, select') || e.target.isContentEditable))) return;
+    const data = e.clipboardData;
+    if (!data) return;
+    const images = Array.from(data.items || [])
+      .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+      .map(item => item.getAsFile()).filter(Boolean);
+    if (images.length) {
+      e.preventDefault();
+      handleFiles(images);
+      return;
+    }
+    const text = data.getData('text/plain');
+    if (!text.trim()) return;
+    e.preventDefault();
+    const candidate = text.trim();
+    const url = /\s/.test(candidate) ? null : parseUrl(candidate);
+    const obj = url
+      ? addObject({ type: 'link', title: hostOf(url), url }, null, { x: 160, y: 120 })
+      : addObject({ type: 'text', text }, null, { x: 0, y: 0 });
+    focusNew(obj, false);
   }
 
   // ---------- Overflow menu ----------
@@ -2000,6 +2027,7 @@
     window.addEventListener('pointercancel', onWebPointerUp);
 
     // Keyboard
+    document.addEventListener('paste', onPaste);
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape') {
         if (!dialogHost.hidden) closeDialog();

@@ -37,6 +37,12 @@
       "packageId": "com.smarttech.lumio",
       "name": "Board probe (diagnostic)",
       "launcherName": "Probe (diagnostic)"
+    },
+    {
+      "id": "lumio-debug",
+      "packageId": "com.smarttech.lumio.debug",
+      "name": "Board probe (diagnostic dbg)",
+      "launcherName": "Probe (diagnostic dbg)"
     }
   ]
 }

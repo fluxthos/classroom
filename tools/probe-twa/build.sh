@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# build.sh - build the two diagnostic probe TWA APKs (control, lumio-id) with bubblewrap into tools/probe-twa/out/.
+# build.sh - build the diagnostic probe TWA APKs (control, lumio-id, lumio-debug) with bubblewrap into tools/probe-twa/out/.
 #
-# Usage: bash tools/probe-twa/build.sh [--doctor | --init-keystore | --help]
+# Usage: bash tools/probe-twa/build.sh [--doctor | --init-keystore | --help | <variant-id> ...]
 #   (no option)      write build/<variant>/twa-manifest.json from twa.config.json, then per variant
 #                    `bubblewrap update` + `bubblewrap build`, and copy the signed APK to out/<variant>.apk
+#   <variant-id> ...  build only these variants (ids in twa.config.json, e.g. lumio-debug); others in build/ and out/ are kept
 #   --doctor         report what is installed and what is missing; builds nothing
 #   --init-keystore  create the signing keystore with keytool (refuses to overwrite an existing one)
 #
@@ -90,6 +91,12 @@ stop_gradle_daemons() {
 
 cmd_build() {
   need_node
+  local all_ids wanted id
+  all_ids="$(node write-manifests.js --print variants)" || exit 2
+  wanted="${*:-$all_ids}"
+  for id in $wanted; do
+    case " $all_ids " in *" $id "*) ;; *) die 2 "unknown variant: $id (have: $all_ids)" ;; esac
+  done
   have bubblewrap || die 3 "bubblewrap not found: $INSTALL_HINT"
   # bubblewrap runs `jarsigner` by bare name. It copies process.env into a plain object and writes "<jdk>\bin;" + env.Path into a
   # key named `Path`. Git Bash exports `PATH`, so the copy holds both keys, `Path` reads "<jdk>\bin;undefined", and the child
@@ -109,11 +116,12 @@ cmd_build() {
     || die 3 "icon not reachable: $ICON_URL (bubblewrap downloads it; push probe/icon-512.png to master and wait for Pages)"
 
   # Generated tree, rebuilt from twa.config.json on every run: start clean so a half-deleted project from a failed run cannot linger.
-  rm -rf build || die 1 "cannot clear build/: a file is locked. End java.exe in Task Manager, then rerun"
+  for id in $wanted; do
+    rm -rf "build/$id" || die 1 "cannot clear build/$id: a file is locked. End java.exe in Task Manager, then rerun"
+  done
   node write-manifests.js || die 1 "could not write the manifests"
   mkdir -p out || die 1 "cannot create out/"
-  local id
-  for id in $(node write-manifests.js --print variants); do
+  for id in $wanted; do
     echo "== $id"
     (cd "build/$id" && bubblewrap update --skipVersionUpgrade && bubblewrap build --skipPwaValidation)
     rc=$?
@@ -130,13 +138,14 @@ APKs are in tools/probe-twa/out/. Next (build guide):
   node tools/probe-twa/make-assetlinks.js                     write out/assetlinks.json
   commit that file as .well-known/assetlinks.json in fluxthos/fluxthos.github.io, wait out the Pages cache (10 min)
   node tools/probe-twa/check-assetlinks.js --url https://fluxthos.github.io/.well-known/assetlinks.json \
-       --apk io.github.fluxthos.probe=tools/probe-twa/out/control.apk --apk com.smarttech.lumio=tools/probe-twa/out/lumio-id.apk
+       --apk io.github.fluxthos.probe=tools/probe-twa/out/control.apk --apk com.smarttech.lumio=tools/probe-twa/out/lumio-id.apk \
+       --apk com.smarttech.lumio.debug=tools/probe-twa/out/lumio-debug.apk
 Test boards only: never publish or distribute these APKs.
 EOF
 }
 
 case "${1:-}" in
-  "") cmd_build ;;
+  ""|[a-z]*) cmd_build "$@" ;;
   --doctor) cmd_doctor ;;
   --init-keystore) cmd_init_keystore ;;
   -h|--help) usage ;;

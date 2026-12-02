@@ -16,8 +16,15 @@ const ENV = { env: {}, homedir: path.join(path.parse(ROOT).root, 'home', 'someon
 const manifests = () => config().variants.map((v) => mod().buildTwaManifest(config(), v.id, ENV));
 
 describe('probe-apk-twa AC1: one config, two variants', () => {
-  it('twa.config.json has exactly the variants control and lumio-id', () => {
-    assert.deepEqual(config().variants.map((v) => v.id), ['control', 'lumio-id']);
+  it('twa.config.json has exactly the variants control, lumio-id and lumio-debug (AC9)', () => {
+    assert.deepEqual(config().variants.map((v) => v.id), ['control', 'lumio-id', 'lumio-debug']);
+  });
+
+  it('lumio-debug is com.smarttech.lumio.debug, with a launcher label of its own', () => {
+    const dbg = manifests().find((m) => m.packageId === 'com.smarttech.lumio.debug');
+    assert.ok(dbg);
+    assert.equal(dbg.launcherName, 'Probe (diagnostic dbg)');
+    assert.equal(new Set(manifests().map((m) => m.launcherName)).size, 3);
   });
 
   it('package ids differ; lumio-id is exactly com.smarttech.lumio; control is under io.github.fluxthos', () => {
@@ -28,20 +35,21 @@ describe('probe-apk-twa AC1: one config, two variants', () => {
   });
 
   it('both wrap the probe origin and path, and share every field except identity and label', () => {
-    const [control, lumio] = manifests();
-    for (const m of [control, lumio]) {
+    const all = manifests();
+    const [control] = all;
+    for (const m of all) {
       assert.equal(m.host, 'fluxthos.github.io');
       assert.equal(m.startUrl, '/classroom/probe/');
     }
     const strip = ({ packageId, name, launcherName, ...rest }) => rest;
-    assert.deepEqual(strip(control), strip(lumio));
+    for (const m of all) assert.deepEqual(strip(m), strip(control));
   });
 
   it('both are signed with one keystore and one alias', () => {
-    const [control, lumio] = manifests();
-    assert.ok(control.signingKey.path);
-    assert.ok(control.signingKey.alias);
-    assert.deepEqual(control.signingKey, lumio.signingKey);
+    const all = manifests();
+    assert.ok(all[0].signingKey.path);
+    assert.ok(all[0].signingKey.alias);
+    for (const m of all) assert.deepEqual(m.signingKey, all[0].signingKey);
   });
 
   it('an unknown variant id throws', () => {
