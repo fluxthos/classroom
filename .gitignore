@@ -23,5 +23,5 @@ Thumbs.db
 *.pfx
 *.apk
 *.aab
-tools/probe-twa/build/
-tools/probe-twa/out/
+tools/twa-build/build/
+tools/twa-build/out/

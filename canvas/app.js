@@ -6,7 +6,7 @@
   const {
     SceneGraph, PdfDocument, WebCard, OverlayChip, LessonSerializer, ProbeGate,
     routePointerAction, objectToWorld, worldToObject, pointInObject, strokeNearPoint,
-    BILINGUAL, STROKE_WIDTH, SCALE_MIN, SCALE_MAX, gridLevels,
+    BILINGUAL, STROKE_WIDTH, SCALE_MIN, SCALE_MAX, gridLevels, fitStickyFont,
     isInteractAllowed, safeWebUrl, RailState, WebViewer, pdfFitScale, toFrameSpace, fromFrameSpace
   } = window.CanvasCore;
 
@@ -48,6 +48,10 @@
   const zoomDisplay = $('zoom-display');
   const zoomInput = $('zoom-input');
   const css = getComputedStyle(document.documentElement);
+  // Sticky text auto-fit: shrink the handwriting until the whole note fits (never below min).
+  const STICKY_FONT_MIN = 8;
+  const STICKY_FONT_MAX = parseFloat(css.getPropertyValue('--fs-hand')) || 22;
+  const STICKY_LINE_RATIO = (parseFloat(css.getPropertyValue('--lh-hand')) || 28) / STICKY_FONT_MAX;
   const inkColor = () => css.getPropertyValue('--text-body').trim();
 
   // ---------- Rails, focus mode, in-stroke dim (AC17-AC19) ----------
@@ -417,12 +421,27 @@
     type: 'button', class: `ds-btn ds-btn--${variant} ds-btn--board`, on: { click: e => { e.stopPropagation(); onClick(); } }
   }, iconName ? icon(iconName) : null, label);
 
+  function setStickyFont(ta, size) {
+    ta.style.fontSize = `${size}px`;
+    ta.style.lineHeight = `${size * STICKY_LINE_RATIO}px`;
+  }
+
+  // Grow the note's text back to the hand size when it fits; otherwise step the size down
+  // until the wrapped text fits the fixed 150 px textarea. The top of the note stays visible.
+  function fitStickyText(ta) {
+    if (!ta) return;
+    fitStickyFont(size => {
+      setStickyFont(ta, size);
+      return ta.scrollHeight <= ta.clientHeight + 1;
+    }, STICKY_FONT_MIN, STICKY_FONT_MAX);
+  }
+
   function buildObject(obj) {
     const el = h('div', { class: `cv-obj cv-obj--${obj.type}`, data: { id: obj.id }, role: 'group' });
     if (obj.type === 'sticky') {
       const ta = h('textarea', {
         class: 'cv-sticky__text', placeholder: 'Escribe… / Type…', value: obj.text || '', 'aria-label': 'Nota / Note',
-        on: { input: () => { obj.text = ta.value; setDirty(true); }, blur: () => stopEditing(obj.id) }
+        on: { input: () => { obj.text = ta.value; fitStickyText(ta); setDirty(true); }, blur: () => stopEditing(obj.id) }
       });
       el.append(h('div', { class: `ds-sticky${obj.color && obj.color !== 'yellow' ? ' ds-sticky--' + obj.color : ''}` }, ta));
       el.setAttribute('aria-label', 'Nota / Note');
@@ -555,6 +574,7 @@
     elements.set(obj.id, el);
     sceneLayer.append(el);
     syncObject(obj);
+    fitStickyText(el.querySelector('.cv-sticky__text'));
     return el;
   }
 
@@ -566,6 +586,7 @@
     old.replaceWith(el);
     elements.set(id, el);
     syncObject(obj);
+    fitStickyText(el.querySelector('.cv-sticky__text'));
     if (sg.selectedObjectId === id) syncHandles();
   }
 
@@ -604,7 +625,10 @@
   }
   function stopEditing(id) {
     const el = elements.get(id);
-    if (el) el.classList.remove('is-editing');
+    if (!el) return;
+    el.classList.remove('is-editing');
+    const ta = el.querySelector('.cv-sticky__text');
+    if (ta && ta.scrollHeight > ta.clientHeight) ta.scrollTop = 0;
   }
 
   function syncHandles() {
@@ -2064,6 +2088,10 @@
     afterChange(false);
     updateStatus();
     applyChrome();
+    // Patrick Hand may finish loading after the first mount; re-fit every note with its real metrics.
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => elements.forEach(el => fitStickyText(el.querySelector('.cv-sticky__text'))));
+    }
   }
 
   window.addEventListener('DOMContentLoaded', init);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// tools/probe-twa/update-fingerprints.js — records the SHA-256 of the signing certificate in fingerprints.json.
+// tools/twa-build/update-fingerprints.js — records the SHA-256 of the signing certificate in fingerprints.json.
 // fingerprints.json is the one committed, public record. Never a key, a keystore or a password.
 
 const fs = require('node:fs');

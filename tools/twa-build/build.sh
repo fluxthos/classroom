@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# build.sh - build the TWA APKs with bubblewrap into tools/probe-twa/out/: the diagnostic probe (control, lumio-id, lumio-debug) and the canvas.
+# build.sh - build the TWA APKs with bubblewrap into tools/twa-build/out/: the diagnostic probe (control, lumio-id, lumio-debug) and the canvas.
 #
-# Usage: bash tools/probe-twa/build.sh [--doctor | --init-keystore | --help | <variant-id> ...]
+# Usage: bash tools/twa-build/build.sh [--doctor | --init-keystore | --help | <variant-id> ...]
 #   (no option)      write build/<variant>/twa-manifest.json from twa.config.json, then per variant
 #                    `bubblewrap update` + `bubblewrap build`, and copy the signed APK to out/<variant>.apk
 #   <variant-id> ...  build only these variants (ids in twa.config.json, e.g. lumio-debug); others in build/ and out/ are kept
@@ -138,13 +138,13 @@ cmd_build() {
   done
   cat <<'EOF'
 
-APKs are in tools/probe-twa/out/. Next (build guide):
-  node tools/probe-twa/update-fingerprints.js                 record the certificate SHA-256 in fingerprints.json
-  node tools/probe-twa/make-assetlinks.js                     write out/assetlinks.json
+APKs are in tools/twa-build/out/. Next (build guide):
+  node tools/twa-build/update-fingerprints.js                 record the certificate SHA-256 in fingerprints.json
+  node tools/twa-build/make-assetlinks.js                     write out/assetlinks.json
   commit that file as .well-known/assetlinks.json in fluxthos/fluxthos.github.io, wait out the Pages cache (10 min)
-  node tools/probe-twa/check-assetlinks.js --url https://fluxthos.github.io/.well-known/assetlinks.json \
-       --apk app.fluxthos.probe=tools/probe-twa/out/control.apk --apk com.smarttech.lumio=tools/probe-twa/out/lumio-id.apk \
-       --apk com.smarttech.lumio.debug=tools/probe-twa/out/lumio-debug.apk --apk app.fluxthos.canvas=tools/probe-twa/out/canvas.apk
+  node tools/twa-build/check-assetlinks.js --url https://fluxthos.github.io/.well-known/assetlinks.json \
+       --apk app.fluxthos.probe=tools/twa-build/out/control.apk --apk com.smarttech.lumio=tools/twa-build/out/lumio-id.apk \
+       --apk com.smarttech.lumio.debug=tools/twa-build/out/lumio-debug.apk --apk app.fluxthos.canvas=tools/twa-build/out/canvas.apk
 Test boards only: never publish or distribute the probe APKs (control, lumio-id, lumio-debug).
 EOF
 }

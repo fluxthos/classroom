@@ -1,6 +1,6 @@
 // tests/probe-twa-config.test.js — probe-apk-twa AC1 (one config, the probe variants plus the canvas), AC3 (keys stay out of git), AC8 (labelled diagnostic).
 // Spec: .tlk/features/2026-11-30-probe-apk-twa/spec.md, plan: tech-plan.md (DR-1, DR-2, DR-5).
-// Red-first: tools/probe-twa/twa-config.js and twa.config.json are not written yet; the .gitignore entries are not added yet.
+// Red-first: tools/twa-build/twa-config.js and twa.config.json are not written yet; the .gitignore entries are not added yet.
 // The APK build itself (AC1 output) is manual, see the plan; this file pins only the config that drives it.
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
@@ -9,7 +9,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
-const DIR = path.join(ROOT, 'tools', 'probe-twa');
+const DIR = path.join(ROOT, 'tools', 'twa-build');
 const mod = () => require(path.join(DIR, 'twa-config.js'));
 const config = () => JSON.parse(fs.readFileSync(path.join(DIR, 'twa.config.json'), 'utf8'));
 const ENV = { env: {}, homedir: path.join(path.parse(ROOT).root, 'home', 'someone') };
@@ -100,10 +100,10 @@ describe('probe-apk-twa AC3: keys stay out of git', () => {
       'probe-twa.jks',
       'probe-twa.keystore',
       'keys/upload.p12',
-      'tools/probe-twa/build/control/app-release-signed.apk',
-      'tools/probe-twa/build/lumio-id/app-release.aab',
-      'tools/probe-twa/out/assetlinks.json',
-      'tools/probe-twa/anything.apk'
+      'tools/twa-build/build/control/app-release-signed.apk',
+      'tools/twa-build/build/lumio-id/app-release.aab',
+      'tools/twa-build/out/assetlinks.json',
+      'tools/twa-build/anything.apk'
     ];
     const notIgnored = paths.filter((p) => {
       try { execFileSync('git', ['check-ignore', '-q', '--no-index', p], { cwd: ROOT }); return false; } catch (_) { return true; }
@@ -113,7 +113,7 @@ describe('probe-apk-twa AC3: keys stay out of git', () => {
 
   it('the committed fingerprints file is not ignored (public values, the check reads it)', () => {
     let ignored = true;
-    try { execFileSync('git', ['check-ignore', '-q', '--no-index', 'tools/probe-twa/fingerprints.json'], { cwd: ROOT }); } catch (_) { ignored = false; }
+    try { execFileSync('git', ['check-ignore', '-q', '--no-index', 'tools/twa-build/fingerprints.json'], { cwd: ROOT }); } catch (_) { ignored = false; }
     assert.equal(ignored, false);
   });
 

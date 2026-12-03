@@ -1,5 +1,5 @@
 'use strict';
-// tools/probe-twa/assetlinks.js — Digital Asset Links (assetlinks.json) for the probe TWA APKs. Pure library:
+// tools/twa-build/assetlinks.js — Digital Asset Links (assetlinks.json) for the TWA APKs. Pure library:
 // no fs, no network, no process. Every function depends only on its arguments; fetch is injected.
 // Used by check-assetlinks.js, make-assetlinks.js and update-fingerprints.js. Tests: tests/probe-twa-assetlinks.test.js.
 

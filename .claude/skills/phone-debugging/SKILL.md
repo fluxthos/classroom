@@ -1,6 +1,6 @@
 ---
 name: phone-debugging
-description: Debug and control the USB-connected Android phone with adb - install an APK, launch it, capture the crash, read logs, take screenshots, tap/type, check TWA link verification. Use when an app (e.g. a probe-twa APK) does not start or misbehaves on the phone.
+description: Debug and control the USB-connected Android phone with adb - install an APK, launch it, capture the crash, read logs, take screenshots, tap/type, check TWA link verification. Use when an app (e.g. a TWA APK built here) does not start or misbehaves on the phone.
 disable-model-invocation: false
 ---
 
@@ -41,12 +41,12 @@ A launch that returns `Status: ok` proves nothing: the crash happens after `am s
 - A page that does not scroll on a swipe often scrolls inside an inner container (the probe's `<main>`) that a sticky header and banner have squeezed on a narrow screen. Dismiss the banner, or ask the user to unfold the phone.
 - Files a page downloads land in `/sdcard/Download` after the browser's own dialog (tap its Download button). `adb pull` the file into the feature's `evidence/` folder, then `adb shell rm` it from the phone.
 
-## 4. TWA specifics (probe-twa)
+## 4. TWA specifics (twa-build)
 
 - A Trusted Web Activity runs fullscreen only when Digital Asset Links verify: `phone.sh links <pkg>` shows the domain state (`verified` vs `none`/`legacy_failure`). If not verified, the app opens as a Custom Tab with a URL bar. Check in order: the published `https://<host>/.well-known/assetlinks.json` returns 200 with this package id; the SHA-256 in it equals the APK's signer (`apkinfo`); `pm verify-app-links --re-verify <pkg>`.
 - A TWA runs in the phone's **default browser** if it supports TWAs, else Chrome (`status` prints it). It was Edge (`com.microsoft.emmx`) on the test phone, so the host is never assumed to be Chrome: record it with every result. A TWA also needs a current WebView.
-- Known crash, bubblewrap 1.28 / androidbrowserhelper 2.8.0: `IllegalArgumentException: Component class R.u does not exist` at launch. Cause: `enableSiteSettingsShortcut: false` leaves `ManageDataLauncherActivity` out of the manifest but the library enables it anyway. Fix: keep it `true` in `tools/probe-twa/twa.config.json`.
-- Rebuild: `set -a; . ./.env; set +a; bash tools/probe-twa/build.sh`. Passwords live only in `.env` (git-ignored, never print it). The build wipes `build/` and takes a few minutes.
+- Known crash, bubblewrap 1.28 / androidbrowserhelper 2.8.0: `IllegalArgumentException: Component class R.u does not exist` at launch. Cause: `enableSiteSettingsShortcut: false` leaves `ManageDataLauncherActivity` out of the manifest but the library enables it anyway. Fix: keep it `true` in `tools/twa-build/twa.config.json`.
+- Rebuild: `set -a; . ./.env; set +a; bash tools/twa-build/build.sh`. Passwords live only in `.env` (git-ignored, never print it). The build wipes `build/` and takes a few minutes.
 
 ## Rules
 

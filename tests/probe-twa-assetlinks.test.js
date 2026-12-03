@@ -1,6 +1,6 @@
 // tests/probe-twa-assetlinks.test.js — probe-apk-twa AC2: assetlinks.json is valid, and the check script says so.
 // Spec: .tlk/features/2026-11-30-probe-apk-twa/spec.md (AC2), plan: tech-plan.md (DR-3).
-// Red-first: tools/probe-twa/assetlinks.js and tools/probe-twa/check-assetlinks.js are not written yet.
+// Red-first: tools/twa-build/assetlinks.js and tools/twa-build/check-assetlinks.js are not written yet.
 // Offline: HTTP is a fake fetch returning Response objects; the CLI is run with --file, never --url.
 const { describe, it, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -9,8 +9,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const LIB = path.join(__dirname, '..', 'tools', 'probe-twa', 'assetlinks.js');
-const CLI = path.join(__dirname, '..', 'tools', 'probe-twa', 'check-assetlinks.js');
+const LIB = path.join(__dirname, '..', 'tools', 'twa-build', 'assetlinks.js');
+const CLI = path.join(__dirname, '..', 'tools', 'twa-build', 'check-assetlinks.js');
 const lib = () => require(LIB);
 
 // Synthetic fingerprints (not real certificates).

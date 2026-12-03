@@ -1,4 +1,4 @@
-// tests/probe-twa-toolchain.test.js — probe-apk-twa: tools/probe-twa/toolchain.js finds keytool, java and apksigner.jar
+// tests/probe-twa-toolchain.test.js — probe-apk-twa: tools/twa-build/toolchain.js finds keytool, java and apksigner.jar
 // from env vars, bubblewrap's saved config, or PATH, and says so when they are absent (the build machine may have none).
 // Offline: fake directories in os.tmpdir(); nothing is executed.
 const { describe, it, before, after } = require('node:test');
@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const TC = require('../tools/probe-twa/toolchain.js');
+const TC = require('../tools/twa-build/toolchain.js');
 
 describe('probe-apk-twa: toolchain discovery', () => {
   let root;

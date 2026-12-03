@@ -122,6 +122,21 @@
     return levels;
   }
 
+  // Largest font size in [min, max] at which the sticky's text still fits its box.
+  // `fits(size)` applies the size and reports whether the content now fits; it must be monotone
+  // (a smaller size never overflows when a larger one did). The last probe is left applied at
+  // the returned size, falling back to `min` when even that overflows.
+  function fitStickyFont(fits, min = 8, max = 22, tolerance = 0.5) {
+    if (fits(max)) return max;
+    let lo = min, hi = max;
+    while (hi - lo > tolerance) {
+      const mid = (lo + hi) / 2;
+      if (fits(mid)) lo = mid; else hi = mid;
+    }
+    fits(lo);
+    return lo;
+  }
+
   function uid(prefix) {
     return prefix + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
   }
@@ -865,6 +880,7 @@
     SCALE_MIN,
     SCALE_MAX,
     gridLevels,
+    fitStickyFont,
     SceneGraph,
     PdfDocument,
     WebCard,

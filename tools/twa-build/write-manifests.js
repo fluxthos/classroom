@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// tools/probe-twa/write-manifests.js — writes build/<variant>/twa-manifest.json for every variant in twa.config.json.
+// tools/twa-build/write-manifests.js — writes build/<variant>/twa-manifest.json for every variant in twa.config.json.
 // The manifests are generated (gitignored). build.sh runs this, then bubblewrap, per variant.
 
 const fs = require('node:fs');
@@ -13,7 +13,7 @@ const BUILD_DIR = path.join(__dirname, 'build');
 
 const HELP = `Usage: node write-manifests.js [--print keystore|alias|variants]
 
-Without options: writes tools/probe-twa/build/<variant>/twa-manifest.json for each variant in twa.config.json
+Without options: writes tools/twa-build/build/<variant>/twa-manifest.json for each variant in twa.config.json
 (control, lumio-id, lumio-debug, canvas). The probe manifests differ only in packageId, name and launcherName; the canvas
 manifest also has its own start URL, scope, icon and colours. The signing key is the same for all.
 The keystore path is PROBE_TWA_KEYSTORE if set, else <home>/.classroom-probe-keys/probe-twa.jks (outside the repository).

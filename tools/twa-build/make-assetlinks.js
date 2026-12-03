@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// tools/probe-twa/make-assetlinks.js — generates the assetlinks.json to publish, from the committed fingerprints.json.
+// tools/twa-build/make-assetlinks.js — generates the assetlinks.json to publish, from the committed fingerprints.json.
 // The output (out/assetlinks.json) is gitignored: the published copy lives in fluxthos/fluxthos.github.io, not here.
 
 const fs = require('node:fs');

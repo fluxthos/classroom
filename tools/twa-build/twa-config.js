@@ -1,5 +1,5 @@
 'use strict';
-// tools/probe-twa/twa-config.js — turns twa.config.json into one bubblewrap twa-manifest.json per variant.
+// tools/twa-build/twa-config.js — turns twa.config.json into one bubblewrap twa-manifest.json per variant.
 // Pure: the environment and home directory are arguments. Tests: tests/probe-twa-config.test.js.
 //
 // Everything except packageId, name and launcherName comes from config.manifest. The probe variants share all of it, so a

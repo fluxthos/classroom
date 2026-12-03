@@ -10,7 +10,8 @@ const {
   ProbeGate,
   routePointerAction,
   BILINGUAL,
-  gridLevels
+  gridLevels,
+  fitStickyFont
 } = require('../canvas/canvas-core.js');
 
 describe('infinite-canvas Test Suite', () => {
@@ -391,5 +392,22 @@ describe('canvas object geometry, eraser and page history', () => {
     const ok = ProbeGate.inspect(mk('android-touch', true, false));
     assert.equal(ok.wdk, false);
     assert.equal(ok.penTouch, 'fromProbe');
+  });
+});
+
+describe('sticky text auto-fit', () => {
+  it('takes the largest size that fits; clamps at min when even the smallest overflows', () => {
+    let last = null;
+    const probe = limit => size => { last = size; return size <= limit; };
+
+    assert.equal(fitStickyFont(probe(22)), 22);   // the full hand size already fits
+    assert.equal(last, 22);
+
+    const fit = fitStickyFont(probe(18));         // 22 overflows, 18 fits
+    assert.ok(fit <= 18 && fit > 17.5, `fit ${fit}`);
+    assert.equal(last, fit);                      // the chosen size is left applied
+
+    assert.equal(fitStickyFont(probe(1)), 8);     // nothing fits: smallest size, still applied
+    assert.equal(last, 8);
   });
 });

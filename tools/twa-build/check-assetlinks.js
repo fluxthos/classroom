@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// tools/probe-twa/check-assetlinks.js — checks an assetlinks.json against the signing certificates of the probe APKs.
+// tools/twa-build/check-assetlinks.js — checks an assetlinks.json against the signing certificates of the probe APKs.
 // The only IO here: read a file or fetch a URL, read the expected fingerprints, run apksigner. The logic is in assetlinks.js.
 
 const fs = require('node:fs');

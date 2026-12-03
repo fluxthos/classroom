@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// tools/probe-twa/toolchain.js — finds the JDK tools and the Android build-tools that the probe-twa scripts shell out to,
+// tools/twa-build/toolchain.js — finds the JDK tools and the Android build-tools that the TWA build scripts shell out to,
 // and fails with an install hint when they are absent. Glue (IO on purpose): the logic they feed is in assetlinks.js.
 //
 // Search order for each tool: explicit env var, JAVA_HOME / ANDROID_HOME / ANDROID_SDK_ROOT, the paths bubblewrap saved in

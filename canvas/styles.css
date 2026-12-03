@@ -314,7 +314,7 @@
   -webkit-user-select: text;
   user-select: text;
 }
-.cv-sticky__text { height: 150px; }
+.cv-sticky__text { height: 150px; overflow-wrap: anywhere; }
 .cv-obj.is-editing .cv-sticky__text, .cv-obj.is-editing .cv-text__input { pointer-events: auto; }
 .cv-sticky__text:focus-visible, .cv-text__input:focus-visible { box-shadow: none; }
 .cv-obj--sticky .ds-sticky { width: 220px; }
