@@ -25,3 +25,10 @@ Thumbs.db
 *.aab
 tools/twa-build/build/
 tools/twa-build/out/
+
+# pizarra-webview-shell: the Android shell's build output and local SDK path never go to git
+tools/android-shell/build/
+tools/android-shell/app/build/
+tools/android-shell/out/
+tools/android-shell/.gradle/
+tools/android-shell/local.properties

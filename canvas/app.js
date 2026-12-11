@@ -7,7 +7,8 @@
     SceneGraph, PdfDocument, WebCard, OverlayChip, LessonSerializer, ProbeGate,
     routePointerAction, objectToWorld, worldToObject, pointInObject, strokeNearPoint,
     BILINGUAL, STROKE_WIDTH, SCALE_MIN, SCALE_MAX, gridLevels, fitStickyFont,
-    isInteractAllowed, safeWebUrl, RailState, WebViewer, pdfFitScale, toFrameSpace, fromFrameSpace
+    isInteractAllowed, safeWebUrl, RailState, WebViewer, pdfFitScale, toFrameSpace, fromFrameSpace,
+    ShellBridge, runSaveLesson, runOpenLink, annotationView, runOpenAnnotationSettings, shellVersionLine, registerServiceWorker
   } = window.CanvasCore;
 
   const STICKY_COLORS = ['yellow', 'green', 'teal', 'pink', 'lavender'];
@@ -24,6 +25,9 @@
   let penTouch = 'provisional';
   let wdkUnlocked = false;
   let dirty = false;
+
+  // The Android shell injects window.PizarraShell; everywhere else (Chrome, desktop, the old TWA) this is null and the page behaves as the web page (AC6).
+  const bridge = ShellBridge.detect(window);
 
   const elements = new Map();      // object id -> wrapper element
   const proxies = new Map();       // pdf id -> Promise<pdf.js document>
@@ -147,11 +151,11 @@
     h('span', { lang: 'es', text: es }), h('span', { lang: 'en', text: en }));
 
   // ---------- Toasts / dialogs ----------
-  function toast(es, en, tone = 'neutral', iconName) {
+  function toast(es, en, tone = 'neutral', iconName, ms) {
     const node = h('div', { role: 'status', class: `ds-toast${tone === 'neutral' ? '' : ' ds-toast--' + tone}` },
       iconName ? icon(iconName) : null, `${es} / ${en}`);
     toasts.append(node);
-    setTimeout(() => node.remove(), tone === 'error' || tone === 'warning' ? 5000 : 2800);
+    setTimeout(() => node.remove(), ms || (tone === 'error' || tone === 'warning' ? 5000 : 2800));
   }
 
   let dialogReturnFocus = null;
@@ -396,13 +400,7 @@
 
   function openLink(url) {
     if (!safeWebUrl(url)) { refuseUrl(); return; }
-    const w = window.open(url, '_blank');
-    if (w) {
-      try { w.opener = null; } catch (e) { /* cross-origin */ }
-      toast('Abierto en otra pestaña: la lección sigue aquí', 'Opened in a new tab: the lesson stays here', 'info', 'external-link');
-    } else {
-      toast('Permite ventanas emergentes', 'Allow pop-ups', 'warning', 'triangle-alert');
-    }
+    runOpenLink({ bridge, url, openWindow: (u, target) => window.open(u, target) }).then(r => toast(r.es, r.en, r.tone, r.icon));
   }
 
   function objectCard({ accent, icon: iconName, tab, title, meta, image, badge, failed, actions }) {
@@ -1164,20 +1162,33 @@
     });
   }
 
-  async function saveLesson() {
-    const data = snapshot();
-    let stored = true;
-    try { await idbPut(data); } catch (err) { stored = false; console.warn('IndexedDB save failed', err); }
-    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = h('a', { href: url, download: `leccion-${new Date().toISOString().slice(0, 10)}.json` });
+  // Web path of a save: the browser downloads the lesson as a file (the shell writes it through the bridge instead).
+  function downloadLesson(name, text) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    const a = h('a', { href: url, download: name });
     document.body.append(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setDirty(false);
-    if (stored) toast('Guardada', 'Saved', 'success', 'circle-check');
-    else toast('Guardada solo como archivo: almacenamiento lleno', 'Saved as file only: storage full', 'warning', 'triangle-alert');
+  }
+
+  let saving = false; // the menu item is not re-entrant while a save is in flight
+  async function saveLesson() {
+    if (saving) return;
+    saving = true;
+    try {
+      const feedback = await runSaveLesson({
+        bridge,
+        data: snapshot(),
+        now: new Date(),
+        store: async data => { try { await idbPut(data); } catch (err) { console.warn('IndexedDB save failed', err); throw err; } },
+        download: downloadLesson
+      });
+      if (feedback.clearDirty) setDirty(false);
+      toast(feedback.es, feedback.en, feedback.tone, feedback.icon, feedback.ms);
+    } finally {
+      saving = false;
+    }
   }
 
   async function applyLesson(data) {
@@ -1234,13 +1245,38 @@
     try { localStorage.setItem('overlayBannerSeen', show ? 'false' : 'true'); } catch (e) { /* storage blocked */ }
   }
 
-  // SMARTInk (ink overlay) per-app switch: written steps only (a TWA or browser page cannot open the system settings).
+  // SMARTInk (ink overlay) per-app switch. The steps are always written out; in the Android shell a button also opens the board's
+  // Annotation settings, and the outcome of the tap is written into a status region before the app leaves (annotationView in core).
   function annotationSection() {
     const A = BILINGUAL.annotation;
-    return h('div', { class: 'cv-stack', id: 'annotation-settings' },
+    const shell = bridge !== null;
+    const view = annotationView({ shell, outcome: null, busy: false });
+    const section = h('div', { class: 'cv-stack', id: 'annotation-settings' },
       h('strong', { text: `${A.heading.es} / ${A.heading.en}` }),
-      h('p', { class: 'cv-note' }, biLine(A.note.es, A.note.en)),
-      h('ol', { class: 'cv-steps' }, A.steps.map(s => h('li', null, biLine(s.es, s.en)))));
+      h('p', { class: 'cv-note' }, biLine(A.note.es, A.note.en)));
+    if (view.button) {
+      const button = h('button', { type: 'button', class: 'ds-btn ds-btn--secondary ds-btn--board', 'aria-label': view.button.ariaLabel, 'aria-busy': 'false' },
+        icon(view.button.icon), `${view.button.es} / ${view.button.en}`);
+      const result = h('div', { class: 'cv-result', role: view.liveRegion.role, 'aria-live': view.liveRegion.ariaLive, hidden: true });
+      let outcome = null;
+      const paint = busy => {
+        const v = annotationView({ shell, outcome, busy });
+        button.setAttribute('aria-busy', String(v.button.ariaBusy));
+        result.hidden = !v.result;
+        result.replaceChildren(...(v.result ? [
+          h('span', { class: `ds-badge ds-badge--${v.result.tone}`, text: v.result.badge }),
+          h('span', { class: 'cv-bi-stack' }, h('span', { lang: 'es', text: v.result.es }), h('span', { lang: 'en', text: v.result.en }))] : []));
+      };
+      button.addEventListener('click', async () => {
+        if (button.getAttribute('aria-busy') === 'true') return;
+        paint(true);
+        outcome = await runOpenAnnotationSettings(bridge);
+        paint(false);
+      });
+      section.append(button, result);
+    }
+    section.append(h('ol', { class: 'cv-steps' }, view.steps.map(s => h('li', null, biLine(s.es, s.en)))));
+    return section;
   }
 
   let probeReport = null;
@@ -1256,20 +1292,28 @@
     };
     refreshPen();
     probeReport = null;
+    const body = h('div', { class: 'cv-stack' },
+      h('div', { class: 'cv-row' }, h('strong', { text: 'Idioma / Language' }), h('span', { text: 'ES + EN siempre / always' })),
+      h('div', { class: 'cv-row' }, h('strong', { text: 'Puntero / Pointer' }), penBadge),
+      h('p', { class: 'cv-note' }, 'Lápiz = tinta, dedo = mover; provisional hasta importar un JSON completo del tablero. / Pen = ink, finger = pan; provisional until a complete board JSON is imported.'),
+      h('div', { class: 'cv-stack' },
+        h('button', { type: 'button', class: 'ds-btn ds-btn--secondary ds-btn--board', on: { click: () => $('probe-file-input').click() } },
+          icon('upload'), 'Importar JSON del probe / Import probe JSON'),
+        result),
+      annotationSection(),
+      h('label', { class: 'ds-switch' }, showSwitch, h('span', { class: 'ds-switch__track' }), bi('Mostrar aviso Overlay', 'Show Overlay notice')));
     showDialog({
       title: 'Ajustes / Settings',
-      body: h('div', { class: 'cv-stack' },
-        h('div', { class: 'cv-row' }, h('strong', { text: 'Idioma / Language' }), h('span', { text: 'ES + EN siempre / always' })),
-        h('div', { class: 'cv-row' }, h('strong', { text: 'Puntero / Pointer' }), penBadge),
-        h('p', { class: 'cv-note' }, 'Lápiz = tinta, dedo = mover; provisional hasta importar un JSON completo del tablero. / Pen = ink, finger = pan; provisional until a complete board JSON is imported.'),
-        h('div', { class: 'cv-stack' },
-          h('button', { type: 'button', class: 'ds-btn ds-btn--secondary ds-btn--board', on: { click: () => $('probe-file-input').click() } },
-            icon('upload'), 'Importar JSON del probe / Import probe JSON'),
-          result),
-        annotationSection(),
-        h('label', { class: 'ds-switch' }, showSwitch, h('span', { class: 'ds-switch__track' }), bi('Mostrar aviso Overlay', 'Show Overlay notice'))),
+      body,
       actions: [{ label: 'Cerrar / Close', variant: 'secondary' }]
     });
+    // Shell only: one version line, added when the shell answers. The dialog never waits for it; no answer, no line.
+    if (bridge) {
+      bridge.info().then(info => {
+        const line = shellVersionLine(info);
+        if (line && body.isConnected) body.append(h('p', { class: 'cv-note', id: 'settings-shell-version', text: line }));
+      });
+    }
     probeReport = (message, tone, missing) => {
       result.hidden = false;
       result.replaceChildren(
@@ -2092,6 +2136,7 @@
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(() => elements.forEach(el => fitStickyText(el.querySelector('.cv-sticky__text'))));
     }
+    registerServiceWorker({ navigator, location }); // offline shell; fire and forget, silent on failure (AC23)
   }
 
   window.addEventListener('DOMContentLoaded', init);

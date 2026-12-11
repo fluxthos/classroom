@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Native offline screen (UX §6, copy deck §9). Both languages always render together, so one resource set holds both:
+         no values-en. The launcher label (app_name) comes from shell.config.json. -->
+    <string name="offline_heading_es">Pizarra necesita internet la primera vez</string>
+    <string name="offline_heading_en">Pizarra needs the internet the first time</string>
+    <string name="offline_body_es">Conecta la pantalla a la red y pulsa Reintentar. Después funciona sin conexión.</string>
+    <string name="offline_body_en">Connect the display to the network and tap Retry. After that it works offline.</string>
+    <string name="offline_server_heading_es">No se pudo abrir Pizarra</string>
+    <string name="offline_server_heading_en">Pizarra could not open</string>
+    <string name="offline_server_body_es">Prueba de nuevo en un momento.</string>
+    <string name="offline_server_body_en">Try again in a moment.</string>
+    <string name="offline_retry_es">Reintentar</string>
+    <string name="offline_retry_en">Retry</string>
+    <string name="offline_loading_es">Cargando…</string>
+    <string name="offline_loading_en">Loading…</string>
+    <string name="offline_still_es">Sigue sin conexión</string>
+    <string name="offline_still_en">Still offline</string>
+</resources>

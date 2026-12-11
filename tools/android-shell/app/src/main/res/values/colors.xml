@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Design-system tokens (design-system/tokens/colors.css): canvas = the board plane, navy = the dark surface, yellow/ink = the primary action. -->
+    <color name="board">#F6F4EF</color>
+    <color name="offline_background">#003C60</color>
+    <color name="offline_text">#FFFFFF</color>
+    <color name="offline_action">#F8C703</color>
+    <color name="offline_action_text">#231F20</color>
+</resources>

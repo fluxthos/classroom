@@ -1,0 +1,129 @@
+{
+  "$comment": "Single source of truth for the Pizarra Android shell bridge (feature pizarra-webview-shell, AC5). Read by the page adapter tests (tests/canvas-shell-*.test.js) and by the shell JVM tests (tools/android-shell). Changing a capability, a shape or a policy vector here without changing both sides fails a test on the side left behind. Additive changes keep contractVersion; a breaking change bumps it.",
+  "contractVersion": 1,
+  "bridgeObject": "PizarraShell",
+  "transport": {
+    "kind": "androidx.webkit.addWebMessageListener",
+    "request": { "v": "integer = contractVersion", "id": "string, unique per call", "cap": "capability name", "args": "object, shape per capability" },
+    "response": {
+      "v": "integer, echoes the request v",
+      "id": "string, echoes the request id",
+      "ok": "boolean",
+      "result": "object, shape per capability (ok = true only)",
+      "error": "one of errors (ok = false only)"
+    }
+  },
+  "errors": ["unknown-capability", "bad-args", "denied", "failed"],
+  "policy": {
+    "allowedOrigin": "https://fluxthos.github.io",
+    "startUrl": "https://fluxthos.github.io/classroom/canvas/",
+    "originVectors": [
+      { "origin": "https://fluxthos.github.io", "isMainFrame": true, "allowed": true },
+      { "origin": "https://fluxthos.github.io", "isMainFrame": false, "allowed": false },
+      { "origin": "http://fluxthos.github.io", "isMainFrame": true, "allowed": false },
+      { "origin": "https://fluxthos.github.io:8443", "isMainFrame": true, "allowed": false },
+      { "origin": "https://fluxthos.github.io.evil.example", "isMainFrame": true, "allowed": false },
+      { "origin": "https://evil.example", "isMainFrame": true, "allowed": false },
+      { "origin": "https://evil.example", "isMainFrame": false, "allowed": false },
+      { "origin": "null", "isMainFrame": true, "allowed": false },
+      { "origin": "", "isMainFrame": true, "allowed": false }
+    ],
+    "navigationRule": "https scheme + host fluxthos.github.io + default port + path under /classroom/canvas/ => stay; any other http(s) URL => external (default browser); any other scheme (intent:, file:, javascript:, data:, content:, about:) => block (dropped, nothing launched)",
+    "navigationVectors": [
+      { "url": "https://fluxthos.github.io/classroom/canvas/", "decision": "stay" },
+      { "url": "https://fluxthos.github.io/classroom/canvas/index.html?x=1#top", "decision": "stay" },
+      { "url": "https://fluxthos.github.io/classroom/canvas/vendor/pdfjs/pdf.min.js", "decision": "stay" },
+      { "url": "https://fluxthos.github.io/classroom/canvas/../probe/", "decision": "external" },
+      { "url": "https://fluxthos.github.io/classroom/canvas-evil/", "decision": "external" },
+      { "url": "https://fluxthos.github.io/classroom/probe/", "decision": "external" },
+      { "url": "https://fluxthos.github.io/", "decision": "external" },
+      { "url": "http://fluxthos.github.io/classroom/canvas/", "decision": "external" },
+      { "url": "https://fluxthos.github.io:8443/classroom/canvas/", "decision": "external" },
+      { "url": "https://fluxthos.github.io.evil.example/classroom/canvas/", "decision": "external" },
+      { "url": "https://evil.example/classroom/canvas/", "decision": "external" },
+      { "url": "https://www.blinklearning.com/", "decision": "external" },
+      { "url": "intent://scan/#Intent;scheme=zxing;end", "decision": "block" },
+      { "url": "file:///sdcard/Download/leccion.json", "decision": "block" },
+      { "url": "javascript:alert(1)", "decision": "block" },
+      { "url": "data:text/html,<p>x</p>", "decision": "block" },
+      { "url": "content://com.android.providers.downloads.documents/x", "decision": "block" },
+      { "url": "about:blank", "decision": "block" },
+      { "url": "", "decision": "block" }
+    ]
+  },
+  "fileChooser": {
+    "$comment": "The accept strings of the page's <input type=file> elements. The shell maps each to Android MIME types for ACTION_OPEN_DOCUMENT (AC8/AC10).",
+    "accepts": [".json,application/json", "application/pdf,.pdf", "image/*"],
+    "mimeVectors": [
+      { "accept": [".json", "application/json"], "mime": ["application/json"] },
+      { "accept": ["application/pdf", ".pdf"], "mime": ["application/pdf"] },
+      { "accept": ["image/*"], "mime": ["image/*"] },
+      { "accept": [], "mime": ["*/*"] },
+      { "accept": [".xyz"], "mime": ["*/*"] }
+    ]
+  },
+  "capabilities": {
+    "info": {
+      "args": {},
+      "returns": {
+        "shellVersionName": { "type": "string" },
+        "shellVersionCode": { "type": "integer" },
+        "contractVersion": { "type": "integer" },
+        "webViewVersion": { "type": "string", "optional": true }
+      },
+      "examples": [
+        { "args": {}, "result": { "shellVersionName": "1.0.0", "shellVersionCode": 2, "contractVersion": 1, "webViewVersion": "131.0.6778.135" } },
+        { "args": {}, "result": { "shellVersionName": "1.0.0", "shellVersionCode": 2, "contractVersion": 1 } }
+      ],
+      "invalidArgs": [{ "extra": 1 }]
+    },
+    "saveFile": {
+      "args": {
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._ -]{0,100}$" },
+        "mime": { "type": "string", "enum": ["application/json"] },
+        "text": { "type": "string" }
+      },
+      "returns": {
+        "ok": { "type": "boolean" },
+        "folder": { "type": "string", "optional": true },
+        "name": { "type": "string", "optional": true }
+      },
+      "examples": [
+        { "args": { "name": "leccion-2026-12-11.json", "mime": "application/json", "text": "{\"version\":1}" }, "result": { "ok": true, "folder": "Download", "name": "leccion-2026-12-11.json" } },
+        { "args": { "name": "leccion-2026-12-11.json", "mime": "application/json", "text": "{}" }, "result": { "ok": true, "folder": "Download", "name": "leccion-2026-12-11 (1).json" } },
+        { "args": { "name": "leccion-2026-12-11.json", "mime": "application/json", "text": "{}" }, "result": { "ok": false } }
+      ],
+      "invalidArgs": [
+        {},
+        { "name": "../../etc/passwd", "mime": "application/json", "text": "{}" },
+        { "name": "a/b.json", "mime": "application/json", "text": "{}" },
+        { "name": ".hidden.json", "mime": "application/json", "text": "{}" },
+        { "name": "leccion.json", "mime": "text/html", "text": "<script>1</script>" },
+        { "name": "leccion.json", "mime": "application/json" },
+        { "name": 7, "mime": "application/json", "text": "{}" }
+      ]
+    },
+    "openExternal": {
+      "args": { "url": { "type": "string", "pattern": "^https?://" } },
+      "returns": { "ok": { "type": "boolean" } },
+      "examples": [
+        { "args": { "url": "https://example.com/a?b=1" }, "result": { "ok": true } },
+        { "args": { "url": "http://example.com/" }, "result": { "ok": false } }
+      ],
+      "invalidArgs": [{}, { "url": "intent://x#Intent;end" }, { "url": "javascript:alert(1)" }, { "url": "file:///sdcard/x" }, { "url": 3 }]
+    },
+    "openAnnotationSettings": {
+      "args": {},
+      "returns": {
+        "opened": { "type": "string", "enum": ["annotation", "settings", "none"] },
+        "candidates": { "type": "string[]", "optional": true }
+      },
+      "examples": [
+        { "args": {}, "result": { "opened": "annotation", "candidates": ["com.smarttech.settings/.AnnotationActivity"] } },
+        { "args": {}, "result": { "opened": "settings", "candidates": [] } },
+        { "args": {}, "result": { "opened": "none" } }
+      ],
+      "invalidArgs": [{ "package": "com.android.settings" }]
+    }
+  }
+}

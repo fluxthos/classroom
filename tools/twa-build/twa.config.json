@@ -43,23 +43,6 @@
       "packageId": "com.smarttech.lumio.debug",
       "name": "Board probe (diagnostic dbg)",
       "launcherName": "Probe (diagnostic dbg)"
-    },
-    {
-      "id": "canvas",
-      "packageId": "app.fluxthos.canvas",
-      "name": "Pizarra de lección",
-      "launcherName": "Pizarra",
-      "manifest": {
-        "startUrl": "/classroom/canvas/",
-        "fullScopeUrl": "https://fluxthos.github.io/classroom/canvas/",
-        "iconUrl": "https://fluxthos.github.io/classroom/canvas/icon-512.png",
-        "themeColor": "#003C60",
-        "themeColorDark": "#003C60",
-        "navigationColor": "#003C60",
-        "navigationColorDark": "#003C60",
-        "navigationDividerColor": "#003C60",
-        "navigationDividerColorDark": "#003C60"
-      }
     }
   ]
 }

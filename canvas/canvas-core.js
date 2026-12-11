@@ -89,7 +89,40 @@
           es: 'Vuelve a esta pizarra. Con la herramienta Freeze frame (congelar pantalla), Overlay puede aparecer igual.',
           en: 'Come back to this board. With Freeze frame, Overlay may still appear.'
         }
-      ]
+      ],
+      // Shell only (a bridge is present): the steps that name Pizarra (UX §9) replace steps 2–3; 1 and 4 stay.
+      shellSteps: [
+        {
+          es: 'Deja el interruptor general en ON y busca Pizarra en la lista.',
+          en: 'Leave the main switch ON and find Pizarra in the list.'
+        },
+        {
+          es: 'Apaga el interruptor de Pizarra. El del navegador puede quedarse en ON.',
+          en: 'Turn off the switch for Pizarra. The browser\'s switch can stay ON.'
+        }
+      ],
+      openButton: { es: 'Abrir ajustes de Annotation', en: 'Open Annotation settings' },
+      result: {
+        annotation: { es: 'Ajustes de Annotation abiertos. Apaga Pizarra en la lista.', en: 'Annotation settings opened. Turn Pizarra off in the list.' },
+        settings: { es: 'Se abrieron los Ajustes de Android. Sigue los pasos 1–3 desde «SMART».', en: 'Android Settings opened. Follow steps 1–3 from «SMART».' },
+        none: { es: 'No se pudieron abrir los ajustes. Sigue los pasos en la pantalla.', en: 'Could not open settings. Follow the steps on the display.' }
+      }
+    },
+    // Save lesson (web: <a download>; shell: saveFile through the bridge). {folder} and {name} are what the shell really wrote.
+    save: {
+      webOk: { es: 'Guardada', en: 'Saved' },
+      webFileOnly: { es: 'Guardada solo como archivo: almacenamiento lleno', en: 'Saved as file only: storage full' },
+      shellOk: { es: 'Guardada en {folder}: {name}', en: 'Saved to {folder}: {name}' },
+      shellFileFailed: { es: 'Guardada en esta pizarra; el archivo no se pudo escribir', en: 'Saved on this board; the file could not be written' },
+      shellFileOnly: { es: 'Guardada solo como archivo en {folder}: {name}', en: 'Saved as file only to {folder}: {name}' },
+      shellNone: { es: 'No se pudo guardar', en: 'Could not save' }
+    },
+    // Web card «open»: a new tab on the web, the default browser app in the shell (never the pop-up warning there).
+    link: {
+      webOpened: { es: 'Abierto en otra pestaña: la lección sigue aquí', en: 'Opened in a new tab: the lesson stays here' },
+      webPopup: { es: 'Permite ventanas emergentes', en: 'Allow pop-ups' },
+      shellOpened: { es: 'Abierto en el navegador: la lección sigue en Pizarra', en: 'Opened in the browser: the lesson stays in Pizarra' },
+      shellFailed: { es: 'No se pudo abrir el enlace', en: 'Could not open the link' }
     }
   };
 
@@ -874,6 +907,231 @@
     return 'pan_canvas';
   }
 
+  // ---------------------------------------------------------------------------------------------------------------------------
+  // Pizarra Android shell (feature pizarra-webview-shell). The page stays one product: it detects the native shell only through
+  // the bridge object the shell injects, and every ability degrades to the web behaviour when the bridge is absent or breaks.
+  // The wire format and the four capabilities are fixed by canvas/shell-bridge.contract.json (tests read the same file).
+  // ---------------------------------------------------------------------------------------------------------------------------
+  const SHELL_OBJECT_NAME = 'PizarraShell';
+  const SHELL_CONTRACT_VERSION = 1;
+  const SHELL_CAPABILITIES = ['info', 'openAnnotationSettings', 'openExternal', 'saveFile'];
+  const SHELL_ANNOTATION_OUTCOMES = ['annotation', 'settings', 'none'];
+  const SHELL_TIMEOUT_MS = 15000;
+
+  function shellError(code) {
+    const err = new Error(`shell bridge: ${code}`);
+    err.code = code;
+    return err;
+  }
+
+  const isString = v => typeof v === 'string';
+
+  // Speaks to the message port androidx.webkit addWebMessageListener exposes as window.PizarraShell: JSON strings both ways,
+  // replies matched by id. call() is the raw channel (rejects with Error.code); the typed methods never reject (AC6).
+  class ShellBridge {
+    // No sniffing of the user agent or of Android globals: the shell exists when its bridge object does.
+    static detect(win) {
+      const port = win && win[SHELL_OBJECT_NAME];
+      const isPort = !!port && typeof port.postMessage === 'function' && typeof port.addEventListener === 'function';
+      return isPort ? new ShellBridge(port) : null;
+    }
+
+    constructor(port, { timeoutMs = SHELL_TIMEOUT_MS, idFactory } = {}) {
+      this.port = port;
+      this.timeoutMs = timeoutMs;
+      this.pending = new Map(); // id -> { resolve, reject, timer }
+      let seq = 0;
+      const salt = Math.random().toString(36).slice(2, 8);
+      this.nextId = idFactory || (() => `${salt}-${++seq}`);
+      port.addEventListener('message', ev => this.onMessage(ev));
+    }
+
+    onMessage(ev) {
+      const data = ev && ev.data;
+      if (!isString(data)) return;
+      let msg;
+      try { msg = JSON.parse(data); } catch (e) { return; }
+      if (!msg || typeof msg !== 'object') return;
+      const entry = isString(msg.id) ? this.pending.get(msg.id) : undefined;
+      if (!entry || msg.v !== SHELL_CONTRACT_VERSION) return;
+      this.pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (msg.ok === true) entry.resolve(msg.result);
+      else entry.reject(shellError(isString(msg.error) ? msg.error : 'failed'));
+    }
+
+    call(cap, args = {}) {
+      return new Promise((resolve, reject) => {
+        if (!SHELL_CAPABILITIES.includes(cap)) { reject(shellError('unknown-capability')); return; }
+        const id = String(this.nextId());
+        const timer = setTimeout(() => { this.pending.delete(id); reject(shellError('timeout')); }, this.timeoutMs);
+        this.pending.set(id, { resolve, reject, timer });
+        try {
+          this.port.postMessage(JSON.stringify({ v: SHELL_CONTRACT_VERSION, id, cap, args }));
+        } catch (e) {
+          this.pending.delete(id);
+          clearTimeout(timer);
+          reject(shellError('failed'));
+        }
+      });
+    }
+
+    async info() {
+      try {
+        const r = await this.call('info', {});
+        if (!r || !isString(r.shellVersionName) || !Number.isInteger(r.shellVersionCode) || !Number.isInteger(r.contractVersion)) return null;
+        const out = { shellVersionName: r.shellVersionName, shellVersionCode: r.shellVersionCode, contractVersion: r.contractVersion };
+        if (isString(r.webViewVersion)) out.webViewVersion = r.webViewVersion;
+        return out;
+      } catch (e) { return null; }
+    }
+
+    async saveFile({ name, mime, text }) {
+      try {
+        const r = await this.call('saveFile', { name, mime, text });
+        return r && r.ok === true && isString(r.folder) && isString(r.name) ? { ok: true, folder: r.folder, name: r.name } : { ok: false };
+      } catch (e) { return { ok: false }; }
+    }
+
+    async openExternal(url) {
+      try {
+        const r = await this.call('openExternal', { url });
+        return { ok: !!r && r.ok === true };
+      } catch (e) { return { ok: false }; }
+    }
+
+    async openAnnotationSettings() {
+      try {
+        const r = await this.call('openAnnotationSettings', {});
+        if (!r || !SHELL_ANNOTATION_OUTCOMES.includes(r.opened)) return { opened: 'none' };
+        const out = { opened: r.opened };
+        if (Array.isArray(r.candidates) && r.candidates.every(isString)) out.candidates = r.candidates;
+        return out;
+      } catch (e) { return { opened: 'none' }; }
+    }
+  }
+  ShellBridge.OBJECT_NAME = SHELL_OBJECT_NAME;
+  ShellBridge.CONTRACT_VERSION = SHELL_CONTRACT_VERSION;
+  ShellBridge.CAPABILITIES = SHELL_CAPABILITIES;
+
+  // `{key}` placeholders filled in one pass, so a value containing `{name}` or `$&` is inserted literally.
+  const fillCopy = (copy, vars) => ({
+    es: copy.es.replace(/\{(\w+)\}/g, (_, k) => vars[k]),
+    en: copy.en.replace(/\{(\w+)\}/g, (_, k) => vars[k])
+  });
+
+  // Lesson file name: the same in the web download and in the shell save (AC9). UTC date; satisfies the saveFile name pattern.
+  function lessonFileName(date) {
+    return `leccion-${date.toISOString().slice(0, 10)}.json`;
+  }
+
+  // Toast for one save, from the two things that can fail independently: the IndexedDB copy and the file.
+  // file === null is the web path (<a download>, whose success cannot be observed); otherwise { ok, folder?, name? } from the bridge.
+  // clearDirty: the lesson is safe somewhere (IndexedDB or the file), so the unsaved chip may go.
+  function saveFeedback({ stored, file }) {
+    const S = BILINGUAL.save;
+    if (file === null) {
+      return stored
+        ? { ...S.webOk, tone: 'success', icon: 'circle-check', clearDirty: true }
+        : { ...S.webFileOnly, tone: 'warning', icon: 'triangle-alert', clearDirty: true };
+    }
+    if (file.ok) {
+      const where = { folder: file.folder, name: file.name };
+      return stored
+        ? { ...fillCopy(S.shellOk, where), tone: 'success', icon: 'circle-check', ms: 5000, clearDirty: true }
+        : { ...fillCopy(S.shellFileOnly, where), tone: 'warning', icon: 'triangle-alert', ms: 5000, clearDirty: true };
+    }
+    return stored
+      ? { ...S.shellFileFailed, tone: 'warning', icon: 'triangle-alert', clearDirty: true }
+      : { ...S.shellNone, tone: 'error', icon: 'circle-alert', clearDirty: false };
+  }
+
+  // The whole save: IndexedDB first (its failure never stops the file), then the file through the bridge or the web download.
+  // `store(data)` rejects when the copy cannot be kept; `download(name, text)` is the web <a download> trigger.
+  async function runSaveLesson({ bridge, data, now, store, download }) {
+    let stored = true;
+    try { await store(data); } catch (e) { stored = false; }
+    const name = lessonFileName(now);
+    const text = JSON.stringify(data);
+    let file = null;
+    if (bridge) file = await bridge.saveFile({ name, mime: 'application/json', text });
+    else download(name, text);
+    return saveFeedback({ stored, file });
+  }
+
+  // Open a card's link. Refused URLs never leave the page (web or shell). Web: a new tab, as before. Shell: the default browser app
+  // through the bridge; window.open is not used there, so the pop-up warning cannot appear. The web path calls openWindow before
+  // any await, so it still runs inside the tap that asked for it (pop-up blockers).
+  async function runOpenLink({ bridge, url, openWindow }) {
+    const href = safeWebUrl(url);
+    if (!href) return { ...BILINGUAL.webViewer.blockedUrl, tone: 'error', icon: 'triangle-alert' };
+    const L = BILINGUAL.link;
+    if (bridge) {
+      const r = await bridge.openExternal(href);
+      return r && r.ok
+        ? { ...L.shellOpened, tone: 'info', icon: 'external-link' }
+        : { ...L.shellFailed, tone: 'error', icon: 'triangle-alert' };
+    }
+    const w = openWindow(href, '_blank');
+    if (!w) return { ...L.webPopup, tone: 'warning', icon: 'triangle-alert' };
+    try { w.opener = null; } catch (e) { /* cross-origin window */ }
+    return { ...L.webOpened, tone: 'info', icon: 'external-link' };
+  }
+
+  // Steps 2–3 name Pizarra in the shell; on the web they keep today's copy (which mentions the browser).
+  function annotationSteps(shell) {
+    const A = BILINGUAL.annotation;
+    return shell ? [A.steps[0], A.shellSteps[0], A.shellSteps[1], A.steps[3]] : A.steps;
+  }
+
+  // View model of Settings › Annotation. Web: the steps only (a missing ability is absent, not greyed). Shell: the button, a polite
+  // status region that exists before it is filled, and the outcome of the last tap. The result is replaced, never stacked.
+  function annotationView({ shell, outcome, busy }) {
+    const A = BILINGUAL.annotation;
+    const steps = annotationSteps(shell);
+    if (!shell) return { steps, button: null, liveRegion: null, result: null };
+    const text = outcome ? A.result[outcome] : null;
+    const tone = { annotation: 'success', settings: 'warning', none: 'error' }[outcome];
+    const badge = { annotation: 'ok', settings: 'aviso / notice', none: 'no' }[outcome];
+    return {
+      steps,
+      button: {
+        es: A.openButton.es,
+        en: A.openButton.en,
+        ariaLabel: `${A.openButton.es} / ${A.openButton.en}`,
+        ariaBusy: !!busy,
+        icon: 'settings'
+      },
+      liveRegion: { role: 'status', ariaLive: 'polite' },
+      result: text ? { tone, badge, es: text.es, en: text.en } : null
+    };
+  }
+
+  // 'annotation' | 'settings' | 'none' — what the shell managed to open for the teacher.
+  async function runOpenAnnotationSettings(bridge) {
+    try {
+      const r = await bridge.openAnnotationSettings();
+      return r && SHELL_ANNOTATION_OUTCOMES.includes(r.opened) ? r.opened : 'none';
+    } catch (e) { return 'none'; }
+  }
+
+  // One line for Settings, from bridge `info`; null when there is nothing trustworthy to print (never a placeholder).
+  function shellVersionLine(info) {
+    if (!info || !isString(info.shellVersionName) || !Number.isInteger(info.shellVersionCode) || !Number.isInteger(info.contractVersion)) return null;
+    const webView = isString(info.webViewVersion) && info.webViewVersion ? ` · WebView ${info.webViewVersion}` : '';
+    return `Pizarra Android ${info.shellVersionName} (${info.shellVersionCode}) · puente / bridge v${info.contractVersion}${webView}`;
+  }
+
+  // Offline shell (AC23). Silent: no service worker support, a non-http(s) page (file:) or a failed registration all resolve false.
+  async function registerServiceWorker({ navigator, location }) {
+    try {
+      if (!navigator || !('serviceWorker' in navigator)) return false;
+      if (!location || (location.protocol !== 'https:' && location.protocol !== 'http:')) return false;
+      await navigator.serviceWorker.register('sw.js');
+      return true;
+    } catch (e) { return false; }
+  }
+
   return {
     BILINGUAL,
     STROKE_WIDTH,
@@ -901,6 +1159,16 @@
     pointInObject,
     strokeNearPoint,
     bytesToBase64,
-    base64ToBytes
+    base64ToBytes,
+    ShellBridge,
+    lessonFileName,
+    saveFeedback,
+    runSaveLesson,
+    runOpenLink,
+    annotationSteps,
+    annotationView,
+    runOpenAnnotationSettings,
+    shellVersionLine,
+    registerServiceWorker
   };
 });

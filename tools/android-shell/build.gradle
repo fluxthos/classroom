@@ -1,0 +1,22 @@
+// Pizarra shell: one module (app). Same Android Gradle Plugin as the TWA project this replaces (tools/twa-build), so the existing
+// JDK 17 and Android SDK under ~/.bubblewrap build it. Identity, version and the start URL live in shell.config.json.
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.9.1'
+    }
+}
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+tasks.register('clean', Delete) {
+    delete rootProject.layout.buildDirectory
+}

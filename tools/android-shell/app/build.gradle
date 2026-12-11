@@ -1,0 +1,73 @@
+import groovy.json.JsonSlurper
+
+plugins {
+    id 'com.android.application'
+}
+
+// The single place for identity, versions and the start URL: ../shell.config.json (read by the Node tests as well).
+def shell = new JsonSlurper().parse(file('../shell.config.json'))
+
+android {
+    namespace 'app.fluxthos.canvas.shell'
+    compileSdk shell.compileSdk
+
+    defaultConfig {
+        applicationId shell.packageId
+        minSdk shell.minSdkVersion
+        targetSdk shell.targetSdk
+        versionCode shell.versionCode
+        versionName shell.versionName
+
+        resValue 'string', 'app_name', shell.appName
+        // The only page the main frame ever loads (AC4). The shell carries no web assets.
+        buildConfigField 'String', 'START_URL', "\"${shell.startUrl}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    // Signing comes from the environment, set by ../build.sh from the TWA keystore (same key, so the APK updates the TWA, AC18).
+    // Nothing secret is read from, or written to, a file in the repository.
+    def keystore = System.getenv('PIZARRA_KEYSTORE')
+    signingConfigs {
+        release {
+            if (keystore) {
+                storeFile file(keystore)
+                keyAlias System.getenv('PIZARRA_KEY_ALIAS')
+                storePassword System.getenv('PIZARRA_KEYSTORE_PASSWORD')
+                keyPassword System.getenv('PIZARRA_KEY_PASSWORD') ?: System.getenv('PIZARRA_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keystore) signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    lint {
+        checkReleaseBuilds false
+    }
+
+    testOptions {
+        unitTests.all {
+            // The bridge contract the page tests read too (AC5). It is not packaged into the APK.
+            systemProperty 'pizarra.contract', file('../../../canvas/shell-bridge.contract.json').absolutePath
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}

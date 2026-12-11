@@ -1,0 +1,5 @@
+# Git Bash cannot run a script with CRLF line endings: keep LF for the shell scripts on every checkout (the repo is edited on Windows
+# with core.autocrlf=true), CRLF for the wrapper's batch file.
+gradlew text eol=lf
+build.sh text eol=lf
+gradlew.bat text eol=crlf
