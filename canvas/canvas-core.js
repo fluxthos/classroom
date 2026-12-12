@@ -18,11 +18,7 @@
       text: { es: 'texto', en: 'text' }
     },
     overlayBanner: {
-      text: {
-        es: 'Este tablero pinta con el lápiz de la app, no con Overlay. Overlay puede estar ON: no hace falta apagarlo para dar clase. Usa el lápiz de la app y +/−. El pellizco puede no funcionar.',
-        en: 'This board draws with the in-app pen, not Overlay. Overlay may be on: you do not need to turn it off to teach. Use the in-app pen and +/−. Pinch may fail.'
-      },
-      dismiss: { es: 'Entendido', en: 'Got it' }
+      text: { es: 'Annotation activado', en: 'Annotation is on' }
     },
     overlayChip: {
       unknown: { es: 'Overlay ?', en: 'Overlay ?' },

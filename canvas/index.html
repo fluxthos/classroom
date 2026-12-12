@@ -11,18 +11,13 @@
 <body class="cv-body">
 <div class="cv-app" id="app" data-tool="pen">
 
-  <!-- C1 First-run Overlay weather notice (AC4): informational, never a gate -->
-  <section class="ds-banner cv-banner" id="c1-banner" role="region" aria-label="Aviso Overlay / Overlay notice">
+  <!-- C1 Annotation status: shown only while the Overlay chip says ON; nothing at all otherwise -->
+  <section class="ds-banner cv-banner" id="c1-banner" role="status" aria-label="Annotation" hidden>
     <span class="ic ic-info cv-banner__icon" aria-hidden="true"></span>
     <div class="ds-banner__text" id="c1-text">
-      <span class="cv-banner__title" lang="es">Aviso Overlay <span lang="en" class="ds-banner__en">Overlay notice</span></span>
       <span class="cv-banner__copy" lang="es" data-bi="overlayBanner.text.es"></span>
       <span class="cv-banner__copy ds-banner__en" lang="en" data-bi="overlayBanner.text.en"></span>
     </div>
-    <button type="button" class="ds-iconbtn ds-iconbtn--board cv-banner__peek" id="btn-banner-toggle" aria-expanded="false" aria-label="Ver aviso / Show notice">
-      <span class="ic ic-chevron-down" aria-hidden="true"></span>
-    </button>
-    <button type="button" class="ds-btn ds-btn--secondary ds-btn--board" id="btn-dismiss-banner">Entendido / Got it</button>
   </section>
 
   <main class="cv-board surface-board" id="board">
@@ -79,8 +74,6 @@
 
     <!-- Status chips, bottom-left (DS layout rules) -->
     <div class="cv-status" role="group" aria-label="Estado / Status">
-      <span class="ds-badge cv-badge" id="chip-active-tool">herramienta: lápiz / tool: pen</span>
-      <span class="ds-badge ds-badge--warning cv-badge" id="chip-pen-touch">pen/touch: provisional</span>
       <span class="ds-badge ds-badge--info cv-badge" id="chip-unsaved" hidden>• sin guardar / unsaved</span>
       <span class="ds-badge ds-badge--success cv-badge" id="chip-wdk-status" hidden>WDK: board</span>
     </div>

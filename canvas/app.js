@@ -342,14 +342,7 @@
       chip.querySelector('.ic').className = `ic ic-${OVERLAY_ICON[overlayChip.state]}`;
       chip.querySelector('.cv-chip__label').textContent = overlayChip.getLabel();
     }
-    const t = BILINGUAL.tools[activeTool];
-    $('chip-active-tool').textContent = `herramienta: ${t.es} / tool: ${t.en}`;
-
-    const pt = $('chip-pen-touch');
-    const label = BILINGUAL.penTouch[penTouch];
-    pt.textContent = label.es === label.en ? label.es : `${label.es} / ${label.en}`;
-    pt.className = `ds-badge cv-badge${penTouch === 'provisional' ? ' ds-badge--warning' : ' ds-badge--success'}`;
-
+    $('c1-banner').hidden = overlayChip.state !== 'ON';
     $('chip-wdk-status').hidden = !wdkUnlocked;
   }
 
@@ -1240,11 +1233,6 @@
   }
 
   // ---------- Settings / probe import (C8) ----------
-  function showBanner(show) {
-    $('c1-banner').hidden = !show;
-    try { localStorage.setItem('overlayBannerSeen', show ? 'false' : 'true'); } catch (e) { /* storage blocked */ }
-  }
-
   // SMARTInk (ink overlay) per-app switch. The steps are always written out; in the Android shell a button also opens the board's
   // Annotation settings, and the outcome of the tap is written into a status region before the app leaves (annotationView in core).
   function annotationSection() {
@@ -1282,8 +1270,6 @@
   let probeReport = null;
   function openSettings() {
     const result = h('div', { class: 'cv-result', role: 'status', 'aria-live': 'polite', hidden: true });
-    const showSwitch = h('input', { type: 'checkbox', role: 'switch', checked: !$('c1-banner').hidden,
-      on: { change: e => showBanner(e.target.checked) } });
     const penBadge = h('span', { class: 'ds-badge', id: 'settings-pen-touch' });
     const refreshPen = () => {
       const l = BILINGUAL.penTouch[penTouch];
@@ -1300,8 +1286,7 @@
         h('button', { type: 'button', class: 'ds-btn ds-btn--secondary ds-btn--board', on: { click: () => $('probe-file-input').click() } },
           icon('upload'), 'Importar JSON del probe / Import probe JSON'),
         result),
-      annotationSection(),
-      h('label', { class: 'ds-switch' }, showSwitch, h('span', { class: 'ds-switch__track' }), bi('Mostrar aviso Overlay', 'Show Overlay notice')));
+      annotationSection());
     showDialog({
       title: 'Ajustes / Settings',
       body,
@@ -1380,7 +1365,6 @@
     $('pdf-viewer-title').textContent = doc.title;
     $('pdf-total-pages').textContent = String(doc.pageCount);
     pdfEl.hidden = false;
-    closePeeks();
     setViewerTool(V.tool);
     syncViewButtons();
     $('btn-pdf-close').focus();
@@ -1655,44 +1639,24 @@
   }
 
   // ---------- Rail chrome: focus mode, edge tabs, in-stroke dim (shared by board, PDF book and Tarjeta web) ----------
-  const peeks = new Map(); // screen element -> { left, right }: rail opened from its edge tab while in focus mode
-
   function applyChrome() {
     const focus = rails.focus;
     app.dataset.focus = String(focus);
     for (const el of [board, pdfEl, webEl]) {
-      const peek = peeks.get(el) || {};
       for (const side of ['left', 'right']) {
         const rail = el.querySelector(`.cv-rail[data-rail="${side}"]`);
         const tab = el.querySelector(`[data-edge-tab="${side}"]`);
-        const shown = !focus || !!peek[side];
-        rail.hidden = !shown;
-        rail.inert = !shown;
+        rail.hidden = focus;
+        rail.inert = focus;
         tab.hidden = !focus;
-        tab.setAttribute('aria-expanded', String(focus && shown));
       }
     }
     document.querySelectorAll('[data-act="focus-toggle"]').forEach(b => b.setAttribute('aria-pressed', String(focus)));
   }
 
-  function closePeeks() {
-    let changed = false;
-    for (const [el, peek] of peeks) { if (peek.left || peek.right) changed = true; peeks.set(el, {}); }
-    if (changed) applyChrome();
-  }
-
-  function togglePeek(el, side) {
-    const peek = { ...(peeks.get(el) || {}) };
-    peek[side] = !peek[side];
-    peeks.set(el, peek);
-    applyChrome();
-    const rail = el.querySelector(`.cv-rail[data-rail="${side}"]`);
-    if (peek[side]) { const first = rail.querySelector('button, input'); if (first) first.focus(); }
-  }
-
+  // ">" on a rail tucks both rails away; an edge tab brings both back. One state, so the two always agree.
   function toggleFocus() {
     const { refit } = rails.toggleFocus();
-    for (const el of peeks.keys()) peeks.set(el, {});
     applyChrome();
     // Only a view still in fit state is re-fitted; a manual zoom keeps its scale. Ink never moves: it is stored in page / frame / world space.
     if (refit && V.doc) renderPdfPage();
@@ -1700,7 +1664,6 @@
 
   function strokeBegan() {
     rails.beginStroke();
-    closePeeks();
     app.dataset.inking = String(rails.chromeState().pointerEvents === 'none');
   }
   function strokeEnded(cancelled) {
@@ -1734,7 +1697,6 @@
     // Frozen still shows the page (inert); Interact makes it live. Hosts that refuse framing get the open-in-tab escape hatch in the ⋮ menu.
     webFrame.insertBefore(h('iframe', { src: card.url, title: 'Tarjeta web / Web page', referrerPolicy: 'no-referrer',
       sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups' }), webInk);
-    closePeeks();
     setWebTool(W.tool);
     applyWebMode();
     sizeWebInk();
@@ -1973,13 +1935,6 @@
   }
 
   function setupEvents() {
-    // C1 banner
-    $('btn-dismiss-banner').addEventListener('click', () => showBanner(false));
-    $('btn-banner-toggle').addEventListener('click', () => {
-      const open = $('c1-banner').classList.toggle('is-open');
-      $('btn-banner-toggle').setAttribute('aria-expanded', String(open));
-    });
-
     // Tools and add actions
     document.querySelectorAll('#board .cv-rail [data-tool]').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool)));
     document.querySelectorAll('#board .cv-rail [data-act]').forEach(b => b.addEventListener('click', () => {
@@ -2040,12 +1995,8 @@
     window.addEventListener('resize', () => { sizeInkCanvas(); if (V.doc) renderPdfPage(); sizeWebInk(); });
     if (window.ResizeObserver) new ResizeObserver(() => sizeWebInk()).observe(webFrame);
 
-    // Rails: focus toggle (every screen), edge tabs (peek the rail while in focus mode)
-    document.querySelectorAll('[data-act="focus-toggle"]').forEach(b => b.addEventListener('click', toggleFocus));
-    for (const el of [board, pdfEl, webEl]) {
-      peeks.set(el, {});
-      el.querySelectorAll('[data-edge-tab]').forEach(t => t.addEventListener('click', () => togglePeek(el, t.dataset.edgeTab)));
-    }
+    // Rails: ">" (every screen) collapses, the edge tabs expand again
+    document.querySelectorAll('[data-act="focus-toggle"], [data-edge-tab]').forEach(b => b.addEventListener('click', toggleFocus));
 
     // PDF viewer
     $('btn-pdf-close').addEventListener('click', closeViewer);
@@ -2121,9 +2072,6 @@
   function init() {
     if (window.pdfjsLib) window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdfjs/pdf.worker.min.js';
     fillBilingualCopy();
-    let seen = false;
-    try { seen = localStorage.getItem('overlayBannerSeen') === 'true'; } catch (e) { seen = false; }
-    $('c1-banner').hidden = seen;
     buildPenOptions();
     setupEvents();
     sizeInkCanvas();

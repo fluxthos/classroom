@@ -4,7 +4,7 @@
 // CACHE is `pizarra-` + the first 8 hex of the content fingerprint of SHELL (tools/canvas-sw-fingerprint.js). Change a file that SHELL
 // lists, run `node tools/canvas-sw-fingerprint.js --write`, commit: a new name drops the old shell on activate (AC22). The test suite
 // fails when the stamped name is not the fingerprint of the files below. Do not edit the name by hand.
-const CACHE = 'pizarra-a2838a9a';
+const CACHE = 'pizarra-dbfe6cc3';
 
 // Everything index.html loads: page, scripts, the pdf.js viewer and its worker, the design-system entry point and what its CSS pulls in
 // (tokens, components, fonts, icons). tests/canvas-sw.test.js derives the required set from index.html and the CSS, so a new @import,

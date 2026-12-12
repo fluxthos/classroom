@@ -117,22 +117,6 @@ describe('infinite-canvas Test Suite', () => {
     assert.deepEqual(key(edge * 1.000001), key(edge * 0.999999));
   });
 
-  // AC4: First-run Overlay weather notice (C1)
-  it('AC4: First-run Overlay banner is dismissible and persists in localStorage', () => {
-    // Storage mock
-    const storage = new Map();
-    let seen = storage.get('overlayBannerSeen');
-    assert.equal(seen, undefined);
-
-    // Dismiss notice
-    storage.set('overlayBannerSeen', 'true');
-    assert.equal(storage.get('overlayBannerSeen'), 'true');
-
-    // Verify text matches spec
-    assert.ok(BILINGUAL.overlayBanner.text.es.includes('Overlay puede estar ON'));
-    assert.ok(BILINGUAL.overlayBanner.text.en.includes('Overlay may be on'));
-  });
-
   // AC5: Multi-page PDF viewer isolates ink strokes per page index
   it('AC5: Multi-page PDF viewer isolates ink strokes per page index', () => {
     const pdf = new PdfDocument('Agencia ELE Libro', 5);

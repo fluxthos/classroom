@@ -24,23 +24,11 @@
   overflow: hidden;
 }
 
-/* ---------- C1 weather banner ---------- */
+/* ---------- C1 annotation status ---------- */
 .cv-banner { flex: none; align-items: center; z-index: 20; }
 .cv-banner__icon { --icon-size: 28px; flex: none; }
-.cv-banner__title { display: none; font-weight: var(--fw-medium); }
-.cv-banner__title .ds-banner__en { margin-left: var(--space-2); }
-.cv-banner__peek { display: none; --ib: var(--hit-min); }
-.cv-banner__peek .ic { transition: transform var(--dur-base) var(--ease-out); }
-.cv-banner.is-open .cv-banner__peek .ic { transform: rotate(180deg); }
-.cv-banner .ds-btn { flex: none; }
-
-/* Height < 800: the banner is a chip that expands on tap (still ES + EN when open). */
 @media (max-height: 799px) {
   .cv-banner { padding-block: var(--space-2); }
-  .cv-banner__title { display: block; }
-  .cv-banner__peek { display: inline-grid; }
-  .cv-banner:not(.is-open) .cv-banner__copy { display: none; }
-  .cv-banner.is-open { align-items: flex-start; }
 }
 
 /* ---------- Board surface: fractal square grid (Miro-style) follows pan and zoom ----------
