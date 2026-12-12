@@ -11,13 +11,15 @@
 <body class="cv-body">
 <div class="cv-app" id="app" data-tool="pen">
 
-  <!-- C1 Annotation status: shown only while the Overlay chip says ON; nothing at all otherwise -->
-  <section class="ds-banner cv-banner" id="c1-banner" role="status" aria-label="Annotation" hidden>
+  <!-- C1 Overlay notice: shown only while the Overlay chip says ON and the teacher has not dismissed it -->
+  <section class="ds-banner cv-banner" id="c1-banner" role="status" aria-label="Aviso Overlay / Overlay notice" hidden>
     <span class="ic ic-info cv-banner__icon" aria-hidden="true"></span>
     <div class="ds-banner__text" id="c1-text">
       <span class="cv-banner__copy" lang="es" data-bi="overlayBanner.text.es"></span>
       <span class="cv-banner__copy ds-banner__en" lang="en" data-bi="overlayBanner.text.en"></span>
     </div>
+    <button type="button" class="ds-btn ds-btn--primary ds-btn--board" id="btn-banner-settings">Abrir ajustes / Open settings</button>
+    <button type="button" class="ds-btn ds-btn--secondary ds-btn--board" id="btn-dismiss-banner">Entendido / Got it</button>
   </section>
 
   <main class="cv-board surface-board" id="board">
@@ -75,7 +77,6 @@
     <!-- Status chips, bottom-left (DS layout rules) -->
     <div class="cv-status" role="group" aria-label="Estado / Status">
       <span class="ds-badge ds-badge--info cv-badge" id="chip-unsaved" hidden>• sin guardar / unsaved</span>
-      <span class="ds-badge ds-badge--success cv-badge" id="chip-wdk-status" hidden>WDK: board</span>
     </div>
 
     <div class="cv-toasts" id="toasts" aria-live="polite"></div>
@@ -198,7 +199,6 @@
   <input type="file" id="lesson-file-input" accept=".json,application/json" hidden>
   <input type="file" id="pdf-file-input" accept="application/pdf,.pdf" multiple hidden>
   <input type="file" id="image-file-input" accept="image/*" multiple hidden>
-  <input type="file" id="probe-file-input" accept=".json,application/json" hidden>
 </div>
 
 <script src="vendor/pdfjs/pdf.min.js"></script>

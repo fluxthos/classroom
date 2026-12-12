@@ -4,7 +4,7 @@
   'use strict';
 
   const {
-    SceneGraph, PdfDocument, WebCard, OverlayChip, LessonSerializer, ProbeGate,
+    SceneGraph, PdfDocument, WebCard, OverlayChip, LessonSerializer,
     routePointerAction, objectToWorld, worldToObject, pointInObject, strokeNearPoint,
     BILINGUAL, STROKE_WIDTH, SCALE_MIN, SCALE_MAX, gridLevels, fitStickyFont,
     isInteractAllowed, safeWebUrl, RailState, WebViewer, pdfFitScale, toFrameSpace, fromFrameSpace,
@@ -22,8 +22,8 @@
   let webCards = [];
   let activeTool = 'pen'; // 'select' | 'pen' | 'eraser' | 'text'
   const overlayChip = new OverlayChip('?');
-  let penTouch = 'provisional';
-  let wdkUnlocked = false;
+  let bannerDismissed = false; // the Overlay notice stays away once dismissed (or switched off in Settings)
+  try { bannerDismissed = localStorage.getItem('overlayBannerSeen') === 'true'; } catch (e) { /* storage blocked */ }
   let dirty = false;
 
   // The Android shell injects window.PizarraShell; everywhere else (Chrome, desktop, the old TWA) this is null and the page behaves as the web page (AC6).
@@ -342,8 +342,7 @@
       chip.querySelector('.ic').className = `ic ic-${OVERLAY_ICON[overlayChip.state]}`;
       chip.querySelector('.cv-chip__label').textContent = overlayChip.getLabel();
     }
-    $('c1-banner').hidden = overlayChip.state !== 'ON';
-    $('chip-wdk-status').hidden = !wdkUnlocked;
+    $('c1-banner').hidden = overlayChip.state !== 'ON' || bannerDismissed;
   }
 
   function setTool(tool) {
@@ -1232,7 +1231,21 @@
     return dlg;
   }
 
-  // ---------- Settings / probe import (C8) ----------
+  // ---------- Banner and Settings ----------
+  function showBanner(show) {
+    bannerDismissed = !show;
+    try { localStorage.setItem('overlayBannerSeen', show ? 'false' : 'true'); } catch (e) { /* storage blocked */ }
+    updateStatus();
+  }
+
+  // The banner's "open settings": the shell opens the board's Annotation settings, a plain browser shows the steps in Settings.
+  async function openAnnotationFromBanner() {
+    if (!bridge) { openSettings(); return; }
+    const outcome = await runOpenAnnotationSettings(bridge);
+    const r = BILINGUAL.annotation.result[outcome];
+    toast(r.es, r.en, outcome === 'none' ? 'error' : 'neutral');
+  }
+
   // SMARTInk (ink overlay) per-app switch. The steps are always written out; in the Android shell a button also opens the board's
   // Annotation settings, and the outcome of the tap is written into a status region before the app leaves (annotationView in core).
   function annotationSection() {
@@ -1267,26 +1280,13 @@
     return section;
   }
 
-  let probeReport = null;
   function openSettings() {
-    const result = h('div', { class: 'cv-result', role: 'status', 'aria-live': 'polite', hidden: true });
-    const penBadge = h('span', { class: 'ds-badge', id: 'settings-pen-touch' });
-    const refreshPen = () => {
-      const l = BILINGUAL.penTouch[penTouch];
-      penBadge.textContent = l.es === l.en ? l.es : `${l.es} / ${l.en}`;
-      penBadge.className = `ds-badge ${penTouch === 'provisional' ? 'ds-badge--warning' : 'ds-badge--success'}`;
-    };
-    refreshPen();
-    probeReport = null;
+    const showSwitch = h('input', { type: 'checkbox', role: 'switch', checked: !bannerDismissed,
+      on: { change: e => showBanner(e.target.checked) } });
     const body = h('div', { class: 'cv-stack' },
       h('div', { class: 'cv-row' }, h('strong', { text: 'Idioma / Language' }), h('span', { text: 'ES + EN siempre / always' })),
-      h('div', { class: 'cv-row' }, h('strong', { text: 'Puntero / Pointer' }), penBadge),
-      h('p', { class: 'cv-note' }, 'Lápiz = tinta, dedo = mover; provisional hasta importar un JSON completo del tablero. / Pen = ink, finger = pan; provisional until a complete board JSON is imported.'),
-      h('div', { class: 'cv-stack' },
-        h('button', { type: 'button', class: 'ds-btn ds-btn--secondary ds-btn--board', on: { click: () => $('probe-file-input').click() } },
-          icon('upload'), 'Importar JSON del probe / Import probe JSON'),
-        result),
-      annotationSection());
+      annotationSection(),
+      h('label', { class: 'ds-switch' }, showSwitch, h('span', { class: 'ds-switch__track' }), bi('Mostrar aviso Overlay', 'Show Overlay notice')));
     showDialog({
       title: 'Ajustes / Settings',
       body,
@@ -1299,33 +1299,6 @@
         if (line && body.isConnected) body.append(h('p', { class: 'cv-note', id: 'settings-shell-version', text: line }));
       });
     }
-    probeReport = (message, tone, missing) => {
-      result.hidden = false;
-      result.replaceChildren(
-        h('span', { class: `ds-badge ds-badge--${tone}`, text: tone === 'success' ? 'ok' : tone === 'error' ? 'no' : 'aviso / notice' }),
-        h('span', { class: 'cv-bi-stack' }, h('span', { lang: 'es', text: message.es }), h('span', { lang: 'en', text: message.en })),
-        missing && missing.length ? h('span', { class: 'cv-tags' }, missing.map(m => h('span', { class: 'ds-tag', text: m }))) : null);
-      refreshPen();
-    };
-  }
-
-  function importProbe(text) {
-    const report = probeReport || (() => {});
-    let payload;
-    try { payload = JSON.parse(text); } catch (e) { report(BILINGUAL.probe.invalid, 'error'); return; }
-    const info = ProbeGate.inspect(payload);
-    if (!info.valid || typeof payload !== 'object') { report(BILINGUAL.probe.invalid, 'error'); return; }
-
-    penTouch = 'provisional';
-    wdkUnlocked = false;
-    if (!info.isBoard) report(BILINGUAL.probe.notBoard, 'error');
-    else if (!info.complete) report(BILINGUAL.probe.incomplete, 'warning', info.missing);
-    else {
-      penTouch = info.penTouch;
-      wdkUnlocked = info.wdk;
-      report(info.wdk ? BILINGUAL.probe.unlocked : BILINGUAL.probe.completeNoSb, 'success');
-    }
-    updateStatus();
   }
 
   // ---------- C3 PDF book viewer ----------
@@ -1979,11 +1952,8 @@
     document.addEventListener('click', closeMenu);
     $('menu-clear-board').addEventListener('click', () => { closeMenu(); clearBoard(); });
     $('menu-settings').addEventListener('click', () => { closeMenu(); openSettings(); });
-    $('probe-file-input').addEventListener('change', e => {
-      const file = e.target.files[0];
-      e.target.value = '';
-      if (file) file.text().then(importProbe);
-    });
+    $('btn-dismiss-banner').addEventListener('click', () => showBanner(false));
+    $('btn-banner-settings').addEventListener('click', openAnnotationFromBanner);
 
     // Board pointers
     viewport.addEventListener('pointerdown', onPointerDown);

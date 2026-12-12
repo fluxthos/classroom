@@ -7,7 +7,6 @@ const {
   WebCard,
   OverlayChip,
   LessonSerializer,
-  ProbeGate,
   routePointerAction,
   BILINGUAL,
   gridLevels,
@@ -222,41 +221,6 @@ describe('infinite-canvas Test Suite', () => {
     assert.equal(webCards.length, 1);
   });
 
-  // AC12: WDK mode gated by probe evidence.complete
-  it('AC12: WDK mode is locked until probe JSON with evidence.complete=true is loaded', () => {
-    // 1. Incomplete probe
-    const incompletePayload = {
-      evidence: { complete: false },
-      host: { classification: 'android-touch' },
-      scenarios: { B: { payload: { sbPresent: true } } }
-    };
-    assert.equal(ProbeGate.evaluateWdkUnlock(incompletePayload), false);
-
-    // 2. Laptop run with complete evidence (not a board host)
-    const laptopPayload = {
-      evidence: { complete: true },
-      host: { classification: 'windows-desktop' },
-      scenarios: { B: { payload: { sbPresent: true } } }
-    };
-    assert.equal(ProbeGate.evaluateWdkUnlock(laptopPayload), false);
-
-    // 3. Board run without window.SB
-    const boardNoSbPayload = {
-      evidence: { complete: true },
-      host: { classification: 'android-touch' },
-      scenarios: { B: { payload: { sbPresent: false } } }
-    };
-    assert.equal(ProbeGate.evaluateWdkUnlock(boardNoSbPayload), false);
-
-    // 4. Valid board run with complete evidence AND window.SB present
-    const validUnlockPayload = {
-      evidence: { complete: true },
-      host: { classification: 'android-touch' },
-      scenarios: { B: { payload: { sbPresent: true } } }
-    };
-    assert.equal(ProbeGate.evaluateWdkUnlock(validUnlockPayload), true);
-  });
-
   // AC13: WebView card defaults to Frozen mode with in-app ink enabled (v1.1)
   it('AC13: WebView card defaults to Frozen mode with in-app ink enabled', () => {
     const web = new WebCard('https://es.wikipedia.org', 'Wikipedia');
@@ -369,14 +333,6 @@ describe('canvas object geometry, eraser and page history', () => {
     assert.equal(sg2.objects.size, 1);
   });
 
-  it('probe inspect: laptop and incomplete JSON never unlock, complete board leaves provisional', () => {
-    const mk = (cls, complete, sb) => ({ host: { classification: cls }, evidence: { complete, missing: complete ? [] : ['trial:D3'] }, scenarios: { B: { payload: { sbPresent: sb } }, C: { status: 'pass' } } });
-    assert.equal(ProbeGate.inspect(mk('windows-desktop', true, true)).penTouch, 'provisional');
-    assert.deepEqual(ProbeGate.inspect(mk('android-touch', false, true)).missing, ['trial:D3']);
-    const ok = ProbeGate.inspect(mk('android-touch', true, false));
-    assert.equal(ok.wdk, false);
-    assert.equal(ok.penTouch, 'fromProbe');
-  });
 });
 
 describe('sticky text auto-fit', () => {

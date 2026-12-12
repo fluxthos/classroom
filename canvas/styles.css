@@ -24,9 +24,10 @@
   overflow: hidden;
 }
 
-/* ---------- C1 annotation status ---------- */
-.cv-banner { flex: none; align-items: center; z-index: 20; }
+/* ---------- C1 Overlay notice ---------- */
+.cv-banner { flex: none; flex-wrap: wrap; align-items: center; z-index: 20; }
 .cv-banner__icon { --icon-size: 28px; flex: none; }
+.cv-banner .ds-btn { flex: none; }
 @media (max-height: 799px) {
   .cv-banner { padding-block: var(--space-2); }
 }
@@ -463,7 +464,10 @@
 
 /* ---------- Dialogs (DS Dialog on the scrim) ---------- */
 #dialog-host { z-index: 60; }
-#dialog-host .ds-dialog { width: min(600px, 100%); }
+#dialog-host .ds-dialog { width: min(600px, 100%); max-height: 100%; display: flex; flex-direction: column; }
+/* A small screen scrolls the content; the title and the buttons stay put. */
+#dialog-host .ds-dialog__head, #dialog-host .ds-dialog__foot { flex: none; }
+#dialog-host .ds-dialog__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 #dialog-host .ds-dialog__title { font-size: var(--fs-board-title); line-height: var(--lh-board-title); }
 #dialog-host .ds-dialog__body { font-size: var(--fs-body); }
 #dialog-host .ds-dialog__foot { flex-wrap: wrap; }

@@ -18,33 +18,17 @@
       text: { es: 'texto', en: 'text' }
     },
     overlayBanner: {
-      text: { es: 'Annotation activado', en: 'Annotation is on' }
+      text: {
+        es: 'Overlay está activo. Apágalo para esta app para que funcionen todas las funciones.',
+        en: 'Overlay is on. Turn it off for this app so all functions work.'
+      },
+      openSettings: { es: 'Abrir ajustes', en: 'Open settings' },
+      dismiss: { es: 'Entendido', en: 'Got it' }
     },
     overlayChip: {
       unknown: { es: 'Overlay ?', en: 'Overlay ?' },
       on: { es: 'Overlay ON', en: 'Overlay ON' },
       off: { es: 'Overlay OFF', en: 'Overlay OFF' }
-    },
-    penTouch: {
-      provisional: { es: 'pen/touch: provisional', en: 'pen/touch: provisional' },
-      fromProbe: { es: 'pen/touch: del probe', en: 'pen/touch: from probe' },
-      toolbarOnly: { es: 'pen/touch: solo barra', en: 'pen/touch: toolbar-only' }
-    },
-    probe: {
-      notBoard: { es: 'Este JSON no es del tablero', en: 'This JSON is not from the board' },
-      incomplete: {
-        es: 'JSON incompleto: WDK oculto, pen/touch provisional',
-        en: 'Incomplete JSON: WDK hidden, pen/touch provisional'
-      },
-      completeNoSb: {
-        es: 'Evidencia completa del tablero. WDK sigue oculto: window.SB no está presente.',
-        en: 'Complete board evidence. WDK stays hidden: window.SB is not present.'
-      },
-      unlocked: {
-        es: 'Evidencia completa del tablero con window.SB. Control WDK disponible.',
-        en: 'Complete board evidence with window.SB. WDK control available.'
-      },
-      invalid: { es: 'Archivo JSON no válido', en: 'Invalid JSON file' }
     },
     status: {
       unsaved: { es: 'sin guardar', en: 'unsaved' },
@@ -63,10 +47,10 @@
     },
     // Board ink overlay (SMARTInk) settings: the page can only explain; the button needs an Android shell.
     annotation: {
-      heading: { es: 'Anotación del tablero (opcional)', en: 'Board annotation (optional)' },
+      heading: { es: 'Anotación del tablero', en: 'Board annotation' },
       note: {
-        es: 'Overlay puede seguir ON para dar clase. Si quieres que la pantalla no abra Overlay sobre esta app, apágalo solo para esta app.',
-        en: 'Overlay can stay on for teaching. If you want the board not to open Overlay over this app, turn it off for this app only.'
+        es: 'Apaga Overlay solo para esta app para que funcionen todas las funciones.',
+        en: 'Turn Overlay off for this app only so all functions work.'
       },
       steps: [
         {
@@ -831,48 +815,6 @@
     }
   }
 
-  // --- Probe Evidence Gate (AC12) ---
-  class ProbeGate {
-    // Full reading of an imported probe JSON. WDK needs a board host + evidence.complete + sbPresent.
-    static inspect(probePayload) {
-      const result = {
-        valid: Boolean(probePayload && typeof probePayload === 'object'),
-        isBoard: false,
-        complete: false,
-        sbPresent: false,
-        wdk: false,
-        missing: [],
-        penTouch: 'provisional'
-      };
-      if (!result.valid) return result;
-
-      const host = probePayload.host && probePayload.host.classification;
-      result.isBoard = host === 'android-touch';
-      result.complete = Boolean(probePayload.evidence && probePayload.evidence.complete === true);
-      result.missing = (probePayload.evidence && Array.isArray(probePayload.evidence.missing))
-        ? probePayload.evidence.missing.slice()
-        : [];
-      result.sbPresent = Boolean(
-        probePayload.scenarios &&
-        probePayload.scenarios.B &&
-        probePayload.scenarios.B.payload &&
-        probePayload.scenarios.B.payload.sbPresent === true
-      );
-      result.wdk = result.complete && result.isBoard && result.sbPresent;
-
-      // The chip leaves "provisional" only for a complete board payload (laptop JSON is not evidence).
-      if (result.complete && result.isBoard) {
-        const c = probePayload.scenarios && probePayload.scenarios.C;
-        result.penTouch = c && c.status === 'pass' ? 'fromProbe' : 'toolbarOnly';
-      }
-      return result;
-    }
-
-    static evaluateWdkUnlock(probePayload) {
-      return ProbeGate.inspect(probePayload).wdk;
-    }
-  }
-
   // --- Pointer Routing (AC2) ---
   function routePointerAction(pointerEvent, activeTool) {
     const pointerType = pointerEvent.pointerType || 'touch';
@@ -1148,7 +1090,6 @@
     fromFrameSpace,
     OverlayChip,
     LessonSerializer,
-    ProbeGate,
     routePointerAction,
     objectToWorld,
     worldToObject,
